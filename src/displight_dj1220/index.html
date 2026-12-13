@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Displight DJ1220</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121214;
+      --surface: #1b1b1f;
+      --surface-2: #24242a;
+      --border: #34343d;
+      --fg: #f0f0f3;
+      --muted: #a0a0ad;
+      --accent: #0e639c;
+      --accent-hover: #1478ba;
+      --ok: #2ea043;
+      --warn: #d29922;
+      --err: #e5534b;
+      --patch-bg: rgba(14, 99, 156, 0.25);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .title-wrap {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.2rem;
+      font-weight: 700;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+
+    .banner {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(210, 153, 34, 0.55);
+      background: rgba(210, 153, 34, 0.14);
+      color: #ffd37a;
+      font-size: 0.88rem;
+    }
+    .banner.visible { display: block; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+
+    .card h2 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 12px;
+      align-items: end;
+    }
+
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    input[type="number"], select {
+      width: 100%;
+      padding: 9px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--fg);
+      font-size: 1rem;
+    }
+
+    input[type="number"]:focus, select:focus {
+      outline: 2px solid var(--accent);
+      border-color: var(--accent);
+    }
+
+    button {
+      padding: 10px 16px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button:hover { background: var(--accent-hover); }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    button.secondary {
+      background: var(--surface-2);
+      border-color: var(--border);
+      color: var(--fg);
+      padding: 8px 12px;
+      font-size: 0.84rem;
+    }
+
+    button.secondary:hover {
+      border-color: var(--accent);
+    }
+
+    .hint-row {
+      margin-top: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .message {
+      margin-top: 10px;
+      font-size: 0.88rem;
+      min-height: 1.2em;
+    }
+    .message.ok { color: #56d364; }
+    .message.err { color: #ff7b72; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .stat-item {
+      padding: 8px 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.84rem;
+    }
+
+    .stat-label {
+      color: var(--muted);
+      font-size: 0.76rem;
+      display: block;
+    }
+
+    .monitor-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .monitor-controls label {
+      flex-direction: row;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .monitor-controls input[type="number"] {
+      width: 110px;
+      padding: 6px 8px;
+      font-size: 0.9rem;
+    }
+
+    .dmx-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #141418;
+      padding: 10px;
+    }
+
+    .dmx-table {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      min-width: 660px;
+    }
+
+    .dmx-row {
+      display: grid;
+      grid-template-columns: 44px repeat(16, minmax(34px, 1fr));
+      gap: 3px;
+      align-items: center;
+    }
+
+    .dmx-addr {
+      color: var(--muted);
+      user-select: none;
+    }
+
+    .dmx-cell {
+      text-align: center;
+      border-radius: 3px;
+      padding: 1px 2px;
+      color: #6b6b78;
+    }
+
+    .dmx-cell.nonzero {
+      color: #f4f4f6;
+      font-weight: 600;
+    }
+
+    .dmx-cell.patched {
+      background: var(--patch-bg);
+      box-shadow: inset 0 0 0 1px rgba(47, 129, 247, 0.45);
+      color: #a5d6ff;
+    }
+
+    .dmx-cell.patched.nonzero {
+      color: #ffffff;
+      background: rgba(14, 99, 156, 0.55);
+    }
+
+    .fixed-info {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-wrap">
+        <h1>Displight DJ1220</h1>
+        <span class="subtitle">RGB OCT (26ch) / 1画面固定モード</span>
+      </div>
+      <div class="badges">
+        <span class="badge"><span id="artnet-dot" class="dot"></span><span id="artnet-badge">Art-Net 確認中...</span></span>
+        <span class="badge" id="patch-badge">U- / CH ---</span>
+      </div>
+    </header>
+
+    <div id="config-warning-banner" class="banner"></div>
+
+    <section class="card">
+      <h2>DMX パッチ・描画設定</h2>
+      <form id="config-form">
+        <div class="form-grid">
+          <label>
+            Universe (0始まり: 0 ～ 32767)
+            <input id="input-universe" type="number" min="0" max="32767" step="1" required>
+          </label>
+          <label>
+            Start address (1 ～ 487)
+            <input id="input-address" type="number" min="1" max="487" step="1" required>
+          </label>
+          <label>
+            散乱光 (グロー) 負荷
+            <select id="input-glow">
+              <option value="off">off（最軽量・グローなし）</option>
+              <option value="low">low（軽量・Pi向け既定）</option>
+              <option value="high">high（高精細）</option>
+            </select>
+          </label>
+          <div>
+            <button id="save-btn" type="submit">保存して反映</button>
+          </div>
+        </div>
+      </form>
+      <div class="hint-row">
+        <span id="range-preview">使用範囲: CH 001 ～ 026 (26ch)</span>
+        <span class="fixed-info" id="fixed-info"></span>
+      </div>
+      <div id="config-msg" class="message"></div>
+    </section>
+
+    <section class="card">
+      <h2>Art-Net モニター</h2>
+      <div class="stats-grid">
+        <div class="stat-item">
+          <span class="stat-label">パッチ中 Universe 受信</span>
+          <strong id="stat-target">U0: 未受信</strong>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">全 Universe 最終受信</span>
+          <strong id="stat-since">未受信</strong>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">送信元 / 最終Universe</span>
+          <strong id="stat-source">--</strong>
+        </div>
+        <div class="stat-item">
+          <span class="stat-label">待機ポート / 総パケット</span>
+          <strong id="stat-packets">UDP 6454 / 0</strong>
+        </div>
+      </div>
+
+      <div class="monitor-controls">
+        <label>
+          表示 Universe
+          <input id="monitor-universe" type="number" min="0" max="32767" step="1" value="0">
+        </label>
+        <button id="follow-btn" type="button" class="secondary">設定中 Universe に合わせる</button>
+        <span class="subtitle">青枠 = 現在の RGB OCT (26ch) 使用範囲（Universe は 0 始まり）</span>
+      </div>
+
+      <div class="dmx-wrap">
+        <div id="dmx-table" class="dmx-table"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const CHANNEL_COUNT = 26;
+    const inputUniverse = document.getElementById("input-universe");
+    const inputAddress = document.getElementById("input-address");
+    const inputGlow = document.getElementById("input-glow");
+    const rangePreview = document.getElementById("range-preview");
+    const fixedInfo = document.getElementById("fixed-info");
+    const configForm = document.getElementById("config-form");
+    const saveBtn = document.getElementById("save-btn");
+    const configMsg = document.getElementById("config-msg");
+    const warningBanner = document.getElementById("config-warning-banner");
+
+    const artnetDot = document.getElementById("artnet-dot");
+    const artnetBadge = document.getElementById("artnet-badge");
+    const patchBadge = document.getElementById("patch-badge");
+
+    const statTarget = document.getElementById("stat-target");
+    const statSince = document.getElementById("stat-since");
+    const statSource = document.getElementById("stat-source");
+    const statPackets = document.getElementById("stat-packets");
+
+    const monitorUniverse = document.getElementById("monitor-universe");
+    const followBtn = document.getElementById("follow-btn");
+    const dmxTable = document.getElementById("dmx-table");
+
+    let currentConfig = { universe: 0, start_address: 1, glow_quality: "low" };
+    let followPatchedUniverse = true;
+    let configLoaded = false;
+    let polling = false;
+    let writeLocked = false;
+    let saving = false;
+    const dmxCells = [];
+
+    function pad3(n) {
+      return String(n).padStart(3, "0");
+    }
+
+    function initDmxGrid() {
+      const frag = document.createDocumentFragment();
+      for (let base = 0; base < 512; base += 16) {
+        const row = document.createElement("div");
+        row.className = "dmx-row";
+
+        const addr = document.createElement("span");
+        addr.className = "dmx-addr";
+        addr.textContent = pad3(base + 1) + ":";
+        row.appendChild(addr);
+
+        for (let offset = 0; offset < 16; offset++) {
+          const cell = document.createElement("span");
+          cell.className = "dmx-cell";
+          cell.textContent = "000";
+          row.appendChild(cell);
+          dmxCells.push(cell);
+        }
+        frag.appendChild(row);
+      }
+      dmxTable.appendChild(frag);
+    }
+
+    function updateRangePreview() {
+      const addr = Number.parseInt(inputAddress.value, 10);
+      if (!Number.isFinite(addr) || addr < 1 || addr > 487) {
+        rangePreview.textContent = "Start address は 1 ～ 487 で指定してください";
+        return;
+      }
+      rangePreview.textContent =
+        `使用範囲: CH ${pad3(addr)} ～ ${pad3(addr + CHANNEL_COUNT - 1)} (${CHANNEL_COUNT}ch)`;
+    }
+
+    function formatSince(ms) {
+      if (ms < 0) return "未受信";
+      if (ms < 1000) return `${ms} ms 前`;
+      return `${(ms / 1000).toFixed(1)} 秒前`;
+    }
+
+    function showMessage(text, kind) {
+      configMsg.textContent = text;
+      configMsg.className = kind ? `message ${kind}` : "message";
+    }
+
+    function syncFormDisabled() {
+      const disabled = writeLocked || saving;
+      inputUniverse.disabled = disabled;
+      inputAddress.disabled = disabled;
+      inputGlow.disabled = disabled;
+      saveBtn.disabled = disabled;
+    }
+
+    function updateWarningBanner(warningText, locked) {
+      if (warningText) {
+        warningBanner.textContent = `警告: ${warningText}`;
+        warningBanner.className = "banner visible";
+      } else {
+        warningBanner.textContent = "";
+        warningBanner.className = "banner";
+      }
+      writeLocked = Boolean(locked);
+      syncFormDisabled();
+    }
+
+    async function loadConfig() {
+      try {
+        const res = await fetch("/api/config", { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        currentConfig = {
+          universe: data.universe,
+          start_address: data.start_address,
+          glow_quality: data.glow_quality || "low",
+        };
+        inputUniverse.value = String(data.universe);
+        inputAddress.value = String(data.start_address);
+        inputGlow.value = currentConfig.glow_quality;
+        if (followPatchedUniverse) {
+          monitorUniverse.value = String(data.universe);
+        }
+        updateRangePreview();
+        updateWarningBanner(data.config_warning, data.web_write_locked);
+        if (data.fixed) {
+          const authLabel = data.fixed.password_enabled ? "認証あり" : "認証なし";
+          fixedInfo.textContent =
+            `起動時固定: Art-Net UDP ${data.fixed.artnet_port} / Web ${data.fixed.http_host}:${data.fixed.http_port} (${authLabel})`;
+        }
+        configLoaded = true;
+      } catch (_err) {
+        // 通信失敗時は次のポーリング時に再取得する
+      }
+    }
+
+    async function pollState() {
+      if (polling) return;
+      polling = true;
+      try {
+        if (!configLoaded) {
+          await loadConfig();
+        }
+        let u = Number.parseInt(monitorUniverse.value, 10);
+        if (!Number.isFinite(u) || u < 0 || u > 32767) {
+          u = currentConfig.universe;
+        }
+        const res = await fetch(`/api/state?universe=${u}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+
+        currentConfig = {
+          universe: data.config.universe,
+          start_address: data.config.start_address,
+          glow_quality: data.config.glow_quality || "low",
+        };
+        if (followPatchedUniverse) {
+          monitorUniverse.value = String(currentConfig.universe);
+        }
+
+        updateWarningBanner(data.config_warning, data.web_write_locked);
+
+        patchBadge.textContent =
+          `U${currentConfig.universe} / CH ${pad3(currentConfig.start_address)}-${pad3(data.config.end_address)} (${currentConfig.glow_quality})`;
+
+        const a = data.artnet;
+        statTarget.textContent = `U${currentConfig.universe}: ${formatSince(a.target_universe_since_ms)}`;
+        statSince.textContent = formatSince(a.since_last_ms);
+        statSource.textContent = a.last_source_ip
+          ? `${a.last_source_ip} (U${a.last_universe})`
+          : "--";
+        statPackets.textContent =
+          `UDP ${a.port}` + (a.running ? "" : " (停止)") + ` / ${a.packet_count}`;
+
+        if (a.error) {
+          artnetDot.className = "dot err";
+          artnetBadge.textContent = `受信エラー: ${a.error}`;
+        } else if (a.target_universe_active) {
+          artnetDot.className = "dot ok";
+          artnetBadge.textContent = `U${currentConfig.universe} 受信中`;
+        } else if (a.active) {
+          artnetDot.className = "dot warn";
+          const targetPrefix = a.target_universe_since_ms >= 0 ? "信号途絶" : "未受信";
+          artnetBadge.textContent =
+            `U${currentConfig.universe} ${targetPrefix}（他 U${a.last_universe} は受信中）`;
+        } else if (a.target_universe_since_ms >= 0) {
+          artnetDot.className = "dot warn";
+          artnetBadge.textContent = `U${currentConfig.universe} 信号途絶`;
+        } else if (a.packet_count > 0) {
+          artnetDot.className = "dot warn";
+          artnetBadge.textContent = `U${currentConfig.universe} 未受信（他信号も途絶）`;
+        } else {
+          artnetDot.className = "dot";
+          artnetBadge.textContent = "Art-Net 待機中";
+        }
+
+        const channels = data.monitor.channels;
+        const monUni = data.monitor.universe;
+        const isPatchedUni = monUni === currentConfig.universe;
+        const patchStart = currentConfig.start_address;
+        const patchEnd = patchStart + CHANNEL_COUNT - 1;
+
+        for (let i = 0; i < 512; i++) {
+          const val = channels[i] ?? 0;
+          const ch = i + 1;
+          const cell = dmxCells[i];
+          const text = pad3(val);
+          if (cell.textContent !== text) {
+            cell.textContent = text;
+          }
+          const patched = isPatchedUni && ch >= patchStart && ch <= patchEnd;
+          let cls = "dmx-cell";
+          if (val > 0) cls += " nonzero";
+          if (patched) cls += " patched";
+          if (cell.className !== cls) {
+            cell.className = cls;
+          }
+        }
+      } catch (_err) {
+        artnetDot.className = "dot err";
+        artnetBadge.textContent = "本体と通信できません";
+      } finally {
+        polling = false;
+      }
+    }
+
+    inputAddress.addEventListener("input", updateRangePreview);
+
+    monitorUniverse.addEventListener("input", () => {
+      followPatchedUniverse = false;
+      pollState();
+    });
+
+    followBtn.addEventListener("click", () => {
+      followPatchedUniverse = true;
+      monitorUniverse.value = String(currentConfig.universe);
+      pollState();
+    });
+
+    configForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const universe = Number.parseInt(inputUniverse.value, 10);
+      const startAddress = Number.parseInt(inputAddress.value, 10);
+      const glowQuality = inputGlow.value;
+
+      saving = true;
+      syncFormDisabled();
+      showMessage("反映中...", "");
+      try {
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            universe,
+            start_address: startAddress,
+            glow_quality: glowQuality,
+          }),
+        });
+        let body = {};
+        try {
+          body = await res.json();
+        } catch (_parseErr) {
+          body = {};
+        }
+        if (!res.ok) {
+          showMessage(body.error || `保存に失敗しました (HTTP ${res.status})`, "err");
+          return;
+        }
+        currentConfig = {
+          universe: body.universe,
+          start_address: body.start_address,
+          glow_quality: body.glow_quality,
+        };
+        if (followPatchedUniverse) {
+          monitorUniverse.value = String(body.universe);
+        }
+        showMessage(
+          `保存して反映しました (U${body.universe} / CH ${pad3(body.start_address)}-${pad3(body.start_address + CHANNEL_COUNT - 1)} / グロー:${body.glow_quality})`,
+          "ok"
+        );
+        await pollState();
+      } catch (err) {
+        showMessage(`通信エラー: ${err}`, "err");
+      } finally {
+        saving = false;
+        syncFormDisabled();
+      }
+    });
+
+    initDmxGrid();
+    loadConfig().then(pollState);
+    setInterval(pollState, 250);
+  </script>
+</body>
+</html>

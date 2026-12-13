@@ -1,0 +1,10 @@
+{
+  "universe": 0,
+  "start_address": 1,
+  "glow_quality": "low",
+  "artnet_port": 6454,
+  "http_host": "0.0.0.0",
+  "http_port": 8080,
+  "web_password": "",
+  "fullscreen": true
+}

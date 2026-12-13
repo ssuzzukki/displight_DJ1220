@@ -1,0 +1,14 @@
+[project]
+name = "displight-dj1220"
+version = "0.1.0"
+description = "Raspberry Pi single-display RGB OCT virtual fixture controlled via Art-Net and configured over HTTP"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+displight-dj1220 = "displight_dj1220:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
