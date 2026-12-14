@@ -496,10 +496,11 @@ class RgbOctTests(unittest.TestCase):
         self.assertLessEqual(abs(orange_ppm[orange_pos + 1] - 128), 1)
         self.assertEqual(orange_ppm[orange_pos + 2], 0)
 
-        # 高解像度化 (low: 10000px) と 2色／8色グループ分岐・重みキャッシュ再利用を検証
+        # 高解像度化 (low: 6000px) と 2色／8色分岐・ベース重みキャッシュ再利用を検証
         self.assertGreater(ppm_w * ppm_h, 4000)
         self.assertIsNotNone(renderer4._base_weight_key)
-        self.assertGreaterEqual(len(renderer4._mask_weight_cache), 1)
+        base_ref = renderer4._base_weight_data
+        self.assertIsNotNone(base_ref)
 
         two_color_colors = [(255, 0, 0)] * 4 + [(0, 0, 255)] * 4
         two_ppm, two_w, two_h, two_zoom = renderer4._build_glow_ppm_data(
@@ -564,6 +565,25 @@ class RgbOctTests(unittest.TestCase):
         self.assertGreater(e0_rgb[0], e0_rgb[2])
         self.assertGreater(e4_rgb[1], e4_rgb[0])
         self.assertGreater(e4_rgb[2], e4_rgb[0])
+        self.assertIs(renderer4._base_weight_data, base_ref)
+
+        # 隣接セルが 1 -> 0 へ消える瞬間に隣のグローが急に明るくなる段差が出ないこと
+        fade_dim_ppm, fade_w, _, _ = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            [(255, 0, 0), (1, 0, 0)] + [(0, 0, 0)] * 6,
+            geom4,
+            preset,
+        )
+        fade_zero_ppm, _, _, _ = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            [(255, 0, 0), (0, 0, 0)] + [(0, 0, 0)] * 6,
+            geom4,
+            preset,
+        )
+        fade_seam_pos = (c0_y * fade_w + int((col_edges[1] - origin_x) / zoom)) * 3
+        self.assertLessEqual(abs(fade_dim_ppm[fade_seam_pos] - fade_zero_ppm[fade_seam_pos]), 2)
 
         # glow_quality="off" に切り替えるとグローが隠れ、面サイズが通常サイズへ戻ること
         canvas4 = _FakeCanvas()
@@ -581,7 +601,7 @@ class RgbOctTests(unittest.TestCase):
         self.assertEqual(canvas4.configs[renderer4._glow_id]["state"], "hidden")
         self.assertGreater(off_face_w, glow_face_w)
         self.assertIsNone(renderer4._base_weight_key)
-        self.assertEqual(len(renderer4._mask_weight_cache), 0)
+        self.assertIsNone(renderer4._base_weight_data)
 
         # tkinter が利用可能な環境では実 PhotoImage(PPM) の生成と zoom が通ること
         try:

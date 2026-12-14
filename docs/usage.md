@@ -68,7 +68,7 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 起動するとコンソールに次のようなログが出ます。
 
 ```text
-[Displight DJ1220] RGB OCT (26ch) 起動: Universe=0, StartAddress=1, Glow=low, Art-Net UDP=6454
+[Displight DJ1220] RGB OCT (26ch) 起動: Universe=0, StartAddress=1, Glow=low, Frost=1.00/1.00, Art-Net UDP=6454
 [Displight DJ1220] Web設定画面: http://192.168.1.50:8080/
 [Displight DJ1220] Web設定画面: http://raspberrypi.local:8080/
 [Displight DJ1220] Web設定画面: http://127.0.0.1:8080/
@@ -199,9 +199,9 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 
 | 設定値 | 内容 | 目安 |
 | --- | --- | --- |
-| `low`（既定） | 最大 4,000px、最小ズーム 4、最大 20Hz 更新 | 見た目と負荷のバランスが良い Pi 向け既定値 |
-| `off` | グロー計算を完全に停止（8 セグメント矩形のみ描画） | 最も軽量。Pi でストロボ 20Hz や滑らかなフェードを最優先したい場合 |
-| `high` | 最大 32,000px、最小ズーム 2、最大 30Hz 更新 | 高精細な散乱光（PC や十分な余裕がある環境向け） |
+| `low`（既定） | 最大 6,000px、最小ズーム 3、最大 20Hz 更新 | 見た目と負荷のバランスが良い Pi 向け既定値 |
+| `off` | グロー計算を完全に停止（8 セグメント角丸正方形のみ描画） | 最も軽量。Pi でストロボ 20Hz や滑らかなフェードを最優先したい場合 |
+| `high` | 最大 16,000px、最小ズーム 2、最大 30Hz 更新 | 高精細な散乱光（PC や十分な余裕がある環境向け） |
 
 実機でストロボを速く点滅させたりフェードを動かしながら、Web 設定画面から `glow_quality` や「フロスト強さ（`frost_strength`）」「フロスト広がり（`frost_spread`）」を切り替えて、見た目と負荷のバランスを調整してください。起動時だけ一時的に試したい場合は `--frost-strength 0.6 --frost-spread 0.8` のように CLI オプションでも指定できます。
 

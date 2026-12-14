@@ -32,8 +32,8 @@ class GlowPreset:
 
 _GLOW_PRESETS: dict[str, GlowPreset | None] = {
     "off": None,
-    "low": GlowPreset(max_pixels=10000, min_zoom=3, update_interval=1.0 / 20.0),
-    "high": GlowPreset(max_pixels=36000, min_zoom=2, update_interval=1.0 / 30.0),
+    "low": GlowPreset(max_pixels=6000, min_zoom=3, update_interval=1.0 / 20.0),
+    "high": GlowPreset(max_pixels=16000, min_zoom=2, update_interval=1.0 / 30.0),
 }
 
 
@@ -124,7 +124,6 @@ class RgbOctRenderer:
     BLUR_MIN_PX = 1.0
 
     COLOR_SMOOTHING_SECONDS = 0.045
-    MAX_MASK_CACHE_ENTRIES = 16
 
     def __init__(
         self,
@@ -154,11 +153,8 @@ class RgbOctRenderer:
             int,
             tuple[tuple[float, ...], ...],
             tuple[float, ...],
+            tuple[int, ...],
         ] | None = None
-        self._mask_weight_cache: dict[
-            int,
-            tuple[tuple[int, ...], list[tuple[float, ...]], tuple[float, ...]],
-        ] = {}
 
     @property
     def glow_quality(self) -> str:
@@ -195,7 +191,6 @@ class RgbOctRenderer:
         self._last_glow_time = 0.0
         self._base_weight_key = None
         self._base_weight_data = None
-        self._mask_weight_cache.clear()
 
     def set_glow_quality(self, glow_quality: str) -> None:
         """グロー描画品質を切り替える。"""
@@ -462,8 +457,15 @@ class RgbOctRenderer:
         height: int,
         geometry: tuple[float, list[float], list[float], list[tuple[float, float, float, float]]],
         preset: GlowPreset,
-    ) -> tuple[int, int, int, tuple[tuple[float, ...], ...], tuple[float, ...]]:
-        """画面サイズ・プリセット・フロスト設定ごとの各セル重みと外縁テーパーをキャッシュ生成する。"""
+    ) -> tuple[
+        int,
+        int,
+        int,
+        tuple[tuple[float, ...], ...],
+        tuple[float, ...],
+        tuple[int, ...],
+    ]:
+        """画面サイズ・プリセット・フロスト設定ごとの各セル重みとスケール済みテーパーをキャッシュ生成する。"""
         key = (
             width,
             height,
@@ -562,23 +564,29 @@ class RgbOctRenderer:
 
         total_pixels = render_width * render_height
         cell_bufs = [[0.0] * total_pixels for _ in range(8)]
-        taper_buf = [0.0] * total_pixels
+        taper_scaled_buf = [0.0] * total_pixels
+        row_masks = [0] * render_height
+        scale_lut = _LINEAR_TO_LUT_INDEX
 
         pos = 0
         for py, y_pos in enumerate(ys):
             ty = taper_y[py]
             row_dx_dy: list[tuple[int, tuple[int, ...], int]] = []
-            for cell_idx in range(8):
-                cy = cys[cell_idx // 4]
-                dy_abs = abs(y_pos - cy) - inner_half
-                dy_idx = int((dy_abs * dy_abs) * dist2_to_idx) if dy_abs > 0.0 else 0
-                if dy_idx < lut_steps:
-                    row_dx_dy.append((cell_idx, col_dx_idx[cell_idx % 4], dy_idx))
+            row_mask = 0
+            if ty > 0.0:
+                for cell_idx in range(8):
+                    cy = cys[cell_idx // 4]
+                    dy_abs = abs(y_pos - cy) - inner_half
+                    dy_idx = int((dy_abs * dy_abs) * dist2_to_idx) if dy_abs > 0.0 else 0
+                    if dy_idx < lut_steps:
+                        row_dx_dy.append((cell_idx, col_dx_idx[cell_idx % 4], dy_idx))
+                        row_mask |= 1 << cell_idx
+            row_masks[py] = row_mask
 
             for px in range(render_width):
                 tx_val = taper_x[px]
                 taper = tx_val * ty if tx_val > 0.0 and ty > 0.0 else 0.0
-                taper_buf[pos] = taper
+                taper_scaled_buf[pos] = taper * scale_lut
                 if taper > 0.0:
                     for cell_idx, dx_row, dy_idx in row_dx_dy:
                         idx = dx_row[px] + dy_idx
@@ -591,60 +599,12 @@ class RgbOctRenderer:
             render_height,
             zoom,
             tuple(tuple(buf) for buf in cell_bufs),
-            tuple(taper_buf),
+            tuple(taper_scaled_buf),
+            tuple(row_masks),
         )
         self._base_weight_key = key
         self._base_weight_data = data
-        self._mask_weight_cache.clear()
         return data
-
-    def _get_mask_weights(
-        self,
-        lit_mask: int,
-        cell_weights: tuple[tuple[float, ...], ...],
-        pixel_taper: tuple[float, ...],
-    ) -> tuple[tuple[int, ...], list[tuple[float, ...]], tuple[float, ...]]:
-        """点灯ビットマスクごとの正規化・テーパー・LUT スケール済み重みをキャッシュ返却する。"""
-        cached = self._mask_weight_cache.get(lit_mask)
-        if cached is not None:
-            return cached
-
-        lit_indices = tuple(i for i in range(8) if lit_mask & (1 << i))
-        lit_cols = [cell_weights[i] for i in lit_indices]
-        total_pixels = len(pixel_taper)
-        scaled = [[0.0] * total_pixels for _ in lit_indices]
-        sum_nw = [0.0] * total_pixels
-        scale_lut = _LINEAR_TO_LUT_INDEX
-        cell_count = len(lit_cols)
-
-        for p in range(total_pixels):
-            taper = pixel_taper[p]
-            if taper <= 0.0:
-                continue
-            total_w = 0.0
-            for col in lit_cols:
-                total_w += col[p]
-            if total_w <= 0.0:
-                continue
-
-            taper_scale = taper * scale_lut
-            if total_w > 1.0:
-                factor = taper_scale / total_w
-                sum_nw[p] = taper_scale
-            else:
-                factor = taper_scale
-                sum_nw[p] = total_w * taper_scale
-
-            for k in range(cell_count):
-                w_val = lit_cols[k][p]
-                if w_val > 0.0:
-                    scaled[k][p] = w_val * factor
-
-        entry = (lit_indices, [tuple(buf) for buf in scaled], tuple(sum_nw))
-        if len(self._mask_weight_cache) >= self.MAX_MASK_CACHE_ENTRIES:
-            self._mask_weight_cache.clear()
-        self._mask_weight_cache[lit_mask] = entry
-        return entry
 
     def _build_glow_ppm_data(
         self,
@@ -655,90 +615,122 @@ class RgbOctRenderer:
         preset: GlowPreset,
     ) -> tuple[bytes, int, int, int]:
         """角丸正方形ウォッシャーのぼかしと背面散乱光を 1 枚の RGB ピクセル列へ統合生成する。"""
-        render_width, render_height, zoom, cell_weights, pixel_taper = (
+        render_width, render_height, zoom, cell_weights, taper_scaled, row_masks = (
             self._get_base_weight_data(width, height, geometry, preset)
         )
 
-        lit_mask = 0
-        for idx, rgb in enumerate(colors):
-            if max(rgb) > 0:
-                lit_mask |= 1 << idx
-
-        if lit_mask == 0:
-            return bytes(render_width * render_height * 3), render_width, render_height, zoom
-
-        lit_indices, scaled_weights, sum_nw = self._get_mask_weights(
-            lit_mask,
-            cell_weights,
-            pixel_taper,
-        )
-
         srgb_to_lin = _SRGB_TO_LINEAR
-        grouped: dict[tuple[float, float, float], list[tuple[float, ...]]] = {}
-        for k, cell_idx in enumerate(lit_indices):
-            r, g, b = colors[cell_idx]
-            lin_rgb = (srgb_to_lin[r], srgb_to_lin[g], srgb_to_lin[b])
-            grouped.setdefault(lin_rgb, []).append(scaled_weights[k])
+        active_raw: list[tuple[int, float, float, float, float]] = []
+        max_cell_lum = 0.0
+        for idx, (r, g, b) in enumerate(colors):
+            if r <= 0 and g <= 0 and b <= 0:
+                continue
+            lr = srgb_to_lin[r]
+            lg = srgb_to_lin[g]
+            lb = srgb_to_lin[b]
+            lum = lr if lr >= lg else lg
+            if lb > lum:
+                lum = lb
+            if lum > max_cell_lum:
+                max_cell_lum = lum
+            active_raw.append((idx, lr, lg, lb, lum))
 
-        color_groups: list[tuple[tuple[float, float, float], tuple[float, ...]]] = []
-        for lin_rgb, group_ws in grouped.items():
-            if len(group_ws) == 1:
-                combined = group_ws[0]
-            else:
-                combined = tuple(map(sum, zip(*group_ws)))
-            color_groups.append((lin_rgb, combined))
+        if not active_raw:
+            return bytes(render_width * render_height * 3), render_width, render_height, zoom
 
         bayer_u8 = _BAYER_LINEAR_U8
         pixels = bytearray(render_width * render_height * 3)
         pos = 0
         offset = 0
 
-        if len(color_groups) == 1:
-            (lr, lg, lb), _ = color_groups[0]
-            for py in range(render_height):
-                bayer_row = bayer_u8[py & 3]
-                for px in range(render_width):
-                    w = sum_nw[pos]
-                    if w > 0.0:
-                        lut_b = bayer_row[px & 3]
-                        pixels[offset] = lut_b[int(w * lr + 0.5)]
-                        pixels[offset + 1] = lut_b[int(w * lg + 0.5)]
-                        pixels[offset + 2] = lut_b[int(w * lb + 0.5)]
-                    pos += 1
-                    offset += 3
-        elif len(color_groups) == 2:
-            (lr0, lg0, lb0), w0_tuple = color_groups[0]
-            (lr1, lg1, lb1), w1_tuple = color_groups[1]
-            for py in range(render_height):
-                bayer_row = bayer_u8[py & 3]
-                for px in range(render_width):
-                    if sum_nw[pos] > 0.0:
-                        w0 = w0_tuple[pos]
-                        w1 = w1_tuple[pos]
-                        lut_b = bayer_row[px & 3]
-                        pixels[offset] = lut_b[int(w0 * lr0 + w1 * lr1 + 0.5)]
-                        pixels[offset + 1] = lut_b[int(w0 * lg0 + w1 * lg1 + 0.5)]
-                        pixels[offset + 2] = lut_b[int(w0 * lb0 + w1 * lb1 + 0.5)]
-                    pos += 1
-                    offset += 3
+        first_rgb = (active_raw[0][1], active_raw[0][2], active_raw[0][3])
+        if all((lr, lg, lb) == first_rgb for _, lr, lg, lb, _ in active_raw):
+            lr, lg, lb = first_rgb
+            active_cells = [(idx, cell_weights[idx]) for idx, _, _, _, _ in active_raw]
+            if len(active_cells) == 1:
+                cell_bit = 1 << active_cells[0][0]
+                cw0 = active_cells[0][1]
+                for py in range(render_height):
+                    if not (row_masks[py] & cell_bit):
+                        pos += render_width
+                        offset += render_width * 3
+                        continue
+                    bayer_row = bayer_u8[py & 3]
+                    for px in range(render_width):
+                        taper_s = taper_scaled[pos]
+                        if taper_s > 0.0:
+                            w = cw0[pos]
+                            if w > 0.0:
+                                scaled_w = taper_s if w >= 1.0 else w * taper_s
+                                lut_b = bayer_row[px & 3]
+                                pixels[offset] = lut_b[int(scaled_w * lr + 0.5)]
+                                pixels[offset + 1] = lut_b[int(scaled_w * lg + 0.5)]
+                                pixels[offset + 2] = lut_b[int(scaled_w * lb + 0.5)]
+                        pos += 1
+                        offset += 3
+            else:
+                for py in range(render_height):
+                    row_mask = row_masks[py]
+                    row_weights = [
+                        cw for cell_idx, cw in active_cells if row_mask & (1 << cell_idx)
+                    ]
+                    if not row_weights:
+                        pos += render_width
+                        offset += render_width * 3
+                        continue
+                    bayer_row = bayer_u8[py & 3]
+                    for px in range(render_width):
+                        taper_s = taper_scaled[pos]
+                        if taper_s > 0.0:
+                            total_w = 0.0
+                            for cw in row_weights:
+                                total_w += cw[pos]
+                            if total_w > 0.0:
+                                scaled_w = taper_s if total_w >= 1.0 else total_w * taper_s
+                                lut_b = bayer_row[px & 3]
+                                pixels[offset] = lut_b[int(scaled_w * lr + 0.5)]
+                                pixels[offset + 1] = lut_b[int(scaled_w * lg + 0.5)]
+                                pixels[offset + 2] = lut_b[int(scaled_w * lb + 0.5)]
+                        pos += 1
+                        offset += 3
         else:
+            inv_max_lum = 1.0 / max_cell_lum
+            active_info = [
+                (idx, cell_weights[idx], lr, lg, lb, lum * inv_max_lum)
+                for idx, lr, lg, lb, lum in active_raw
+            ]
             for py in range(render_height):
+                row_mask = row_masks[py]
+                row_active = [
+                    (cw, lr, lg, lb, rel)
+                    for idx, cw, lr, lg, lb, rel in active_info
+                    if row_mask & (1 << idx)
+                ]
+                if not row_active:
+                    pos += render_width
+                    offset += render_width * 3
+                    continue
                 bayer_row = bayer_u8[py & 3]
                 for px in range(render_width):
-                    if sum_nw[pos] > 0.0:
+                    taper_s = taper_scaled[pos]
+                    if taper_s > 0.0:
+                        norm_w = 0.0
                         r_acc = 0.0
                         g_acc = 0.0
                         b_acc = 0.0
-                        for (lr, lg, lb), wt in color_groups:
-                            w = wt[pos]
+                        for cw, lr, lg, lb, rel in row_active:
+                            w = cw[pos]
                             if w > 0.0:
+                                norm_w += w * rel
                                 r_acc += w * lr
                                 g_acc += w * lg
                                 b_acc += w * lb
-                        lut_b = bayer_row[px & 3]
-                        pixels[offset] = lut_b[int(r_acc + 0.5)]
-                        pixels[offset + 1] = lut_b[int(g_acc + 0.5)]
-                        pixels[offset + 2] = lut_b[int(b_acc + 0.5)]
+                        if norm_w > 0.0:
+                            scale = (taper_s / norm_w) if norm_w > 1.0 else taper_s
+                            lut_b = bayer_row[px & 3]
+                            pixels[offset] = lut_b[int(r_acc * scale + 0.5)]
+                            pixels[offset + 1] = lut_b[int(g_acc * scale + 0.5)]
+                            pixels[offset + 2] = lut_b[int(b_acc * scale + 0.5)]
                     pos += 1
                     offset += 3
 
@@ -812,4 +804,3 @@ class RgbOctRenderer:
         self._geometry_key = None
         self._base_weight_key = None
         self._base_weight_data = None
-        self._mask_weight_cache.clear()
