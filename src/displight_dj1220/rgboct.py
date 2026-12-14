@@ -32,8 +32,8 @@ class GlowPreset:
 
 _GLOW_PRESETS: dict[str, GlowPreset | None] = {
     "off": None,
-    "low": GlowPreset(max_pixels=4000, min_zoom=4, update_interval=1.0 / 20.0),
-    "high": GlowPreset(max_pixels=32000, min_zoom=2, update_interval=1.0 / 30.0),
+    "low": GlowPreset(max_pixels=10000, min_zoom=3, update_interval=1.0 / 20.0),
+    "high": GlowPreset(max_pixels=36000, min_zoom=2, update_interval=1.0 / 30.0),
 }
 
 
@@ -43,22 +43,22 @@ def _build_srgb_to_linear_lut() -> tuple[float, ...]:
 
 
 def _build_linear_to_srgb_lut(
-    max_linear: float = 2.0,
-    steps: int = 1024,
+    max_linear: float = 1.0,
+    steps: int = 2048,
 ) -> tuple[float, ...]:
-    """リニア輝度をソフトトーンマップ＋sRGB (0.0～255.0) へ変換する LUT を作成する。"""
+    """リニア輝度を sRGB (0.0～255.0) へ変換する LUT を作成する。"""
     lut: list[float] = []
     for index in range(steps):
         linear = (index / (steps - 1)) * max_linear
-        mapped = linear / (1.0 + 0.35 * linear)
+        mapped = 1.0 if linear >= 1.0 else linear
         srgb = (mapped ** (1.0 / 2.2)) * 255.0
         lut.append(min(255.0, max(0.0, srgb)))
     return tuple(lut)
 
 
 _SRGB_TO_LINEAR = _build_srgb_to_linear_lut()
-_LINEAR_MAX = 2.0
-_LINEAR_LUT_STEPS = 1024
+_LINEAR_MAX = 1.0
+_LINEAR_LUT_STEPS = 2048
 _LINEAR_TO_SRGB = _build_linear_to_srgb_lut(
     max_linear=_LINEAR_MAX,
     steps=_LINEAR_LUT_STEPS,
@@ -72,6 +72,28 @@ _BAYER_4X4: tuple[tuple[float, ...], ...] = (
     (-0.28125, 0.21875, -0.40625, 0.09375),
     (0.46875, -0.03125, 0.34375, -0.15625),
 )
+
+
+def _build_bayer_u8_luts(
+    linear_lut: tuple[float, ...],
+    bayer: tuple[tuple[float, ...], ...],
+) -> tuple[tuple[bytes, ...], ...]:
+    """4x4 Bayer ディザと 0～255 クランプを焼き込んだ LUT を作成する。"""
+    pad = bytes((255, 255, 255, 255))
+    rows: list[tuple[bytes, ...]] = []
+    for bayer_row in bayer:
+        cols: list[bytes] = []
+        for dither in bayer_row:
+            table = bytearray(len(linear_lut))
+            for idx, val in enumerate(linear_lut):
+                out = int(val + dither + 0.5)
+                table[idx] = 0 if out < 0 else (255 if out > 255 else out)
+            cols.append(bytes(table) + pad)
+        rows.append(tuple(cols))
+    return tuple(rows)
+
+
+_BAYER_LINEAR_U8 = _build_bayer_u8_luts(_LINEAR_TO_SRGB, _BAYER_4X4)
 
 
 class RgbOctRenderer:
@@ -88,14 +110,21 @@ class RgbOctRenderer:
     MAX_STROBE_HZ = 20.0
     STROBE_DUTY = 0.5
 
-    NEAR_SIGMA_RATIO = 0.18
+    NEAR_SIGMA_RATIO = 0.28
     NEAR_STRENGTH = 0.42
-    FAR_SIGMA_RATIO = 0.50
-    FAR_STRENGTH = 0.12
+    FAR_SIGMA_RATIO = 0.62
+    FAR_STRENGTH = 0.14
     GLOW_PADDING_RATIO = 2.30
 
+    SQUARE_HALF_RATIO = 0.48
+    WASHER_CORE_HALF_RATIO = 0.30
+    CORNER_RADIUS_RATIO = 0.36
+    WASHER_CORE_SIGMA_RATIO = 0.24
+    WASHER_BLOOM_SIGMA_RATIO = 0.40
+    BLUR_MIN_PX = 1.0
+
     COLOR_SMOOTHING_SECONDS = 0.045
-    DARK_FACE_THRESHOLD = 4
+    MAX_MASK_CACHE_ENTRIES = 16
 
     def __init__(
         self,
@@ -114,9 +143,22 @@ class RgbOctRenderer:
         self._photo: tk.PhotoImage | None = None
         self._glow_id: int | None = None
         self._face_ids: list[int] = []
+        self._solid_face_cache: list[tuple[str, str]] = []
         self._last_glow_time = 0.0
         self._last_glow_key: tuple[tuple[int, int, int], ...] | None = None
-        self._geometry_key: tuple[int, int] | None = None
+        self._geometry_key: tuple[int, int, float] | None = None
+        self._base_weight_key: tuple[int, int, int, int, float, float] | None = None
+        self._base_weight_data: tuple[
+            int,
+            int,
+            int,
+            tuple[tuple[float, ...], ...],
+            tuple[float, ...],
+        ] | None = None
+        self._mask_weight_cache: dict[
+            int,
+            tuple[tuple[int, ...], list[tuple[float, ...]], tuple[float, ...]],
+        ] = {}
 
     @property
     def glow_quality(self) -> str:
@@ -151,8 +193,9 @@ class RgbOctRenderer:
         self._frost_spread = normalized_spread
         self._last_glow_key = None
         self._last_glow_time = 0.0
-        if normalized_quality == "off" or normalized_strength <= 0.0:
-            self._photo = None
+        self._base_weight_key = None
+        self._base_weight_data = None
+        self._mask_weight_cache.clear()
 
     def set_glow_quality(self, glow_quality: str) -> None:
         """グロー描画品質を切り替える。"""
@@ -187,32 +230,23 @@ class RgbOctRenderer:
         height = max(1, canvas.winfo_height())
         geometry = self._fixture_geometry(width, height)
 
-        geometry_key = (width, height)
+        preset = _GLOW_PRESETS[self._glow_quality]
+        glow_enabled = preset is not None and self._frost_strength > 0.0
+        half_extent = self._face_half_extent(geometry[0], glow_enabled)
+
+        geometry_key = (width, height, round(half_extent, 2))
         if self._geometry_key != geometry_key:
-            self._create_or_reposition_faces(canvas, geometry)
+            self._create_or_reposition_faces(canvas, geometry, half_extent)
             self._geometry_key = geometry_key
             self._last_glow_key = None
             self._last_glow_time = 0.0
 
-        preset = _GLOW_PRESETS[self._glow_quality]
-        glow_enabled = preset is not None and self._frost_strength > 0.0
-        dark_threshold = (
-            round(self.DARK_FACE_THRESHOLD * min(1.0, self._frost_strength))
-            if glow_enabled
-            else 0
-        )
-
-        for face_id, rgb in zip(self._face_ids, colors):
-            face_visible = strobe_on and max(rgb) > dark_threshold
-            canvas.itemconfigure(
-                face_id,
-                fill=self.rgb_to_hex(rgb),
-                state="normal" if face_visible else "hidden",
-            )
+        self._render_solid_faces(canvas, colors, strobe_on)
 
         if not glow_enabled:
             if self._glow_id is not None:
-                canvas.itemconfigure(self._glow_id, state="hidden")
+                canvas.itemconfigure(self._glow_id, image="", state="hidden")
+            self._photo = None
             return
 
         has_light = any(channel > 0 for rgb in colors for channel in rgb)
@@ -285,10 +319,10 @@ class RgbOctRenderer:
         width: int,
         height: int,
     ) -> tuple[float, list[float], list[float], list[tuple[float, float, float, float]]]:
-        horizontal_margin = width / 10
+        horizontal_margin = width / 24
         face_size = (width - horizontal_margin * 2) / 4
 
-        max_fixture_height = height * 0.80
+        max_fixture_height = height * 0.92
         if face_size * 2 > max_fixture_height:
             face_size = max_fixture_height / 2
 
@@ -314,85 +348,133 @@ class RgbOctRenderer:
 
         return face_size, col_edges, row_edges, rectangles
 
+    def _face_half_extent(self, face_size: float, glow_enabled: bool) -> float:
+        if not glow_enabled:
+            return face_size * self.SQUARE_HALF_RATIO
+        frost_t = min(1.0, self._frost_strength)
+        ratio = self.SQUARE_HALF_RATIO - (
+            self.SQUARE_HALF_RATIO - self.WASHER_CORE_HALF_RATIO
+        ) * frost_t
+        return face_size * ratio
+
+    def _rounded_square_points(
+        self,
+        rectangles: list[tuple[float, float, float, float]],
+        half_extent: float,
+    ) -> list[list[float]]:
+        radius = half_extent * self.CORNER_RADIUS_RATIO
+        arc_steps = 8
+        half_pi = math.pi * 0.5
+        polygons: list[list[float]] = []
+
+        for x0, y0, x1, y1 in rectangles:
+            cx = 0.5 * (x0 + x1)
+            cy = 0.5 * (y0 + y1)
+            sx0 = cx - half_extent
+            sy0 = cy - half_extent
+            sx1 = cx + half_extent
+            sy1 = cy + half_extent
+            pts: list[float] = []
+
+            for step in range(arc_steps + 1):
+                angle = (half_pi * step) / arc_steps
+                pts.extend((sx0 + radius - radius * math.cos(angle), sy0 + radius - radius * math.sin(angle)))
+            for step in range(arc_steps + 1):
+                angle = (half_pi * step) / arc_steps
+                pts.extend((sx1 - radius + radius * math.sin(angle), sy0 + radius - radius * math.cos(angle)))
+            for step in range(arc_steps + 1):
+                angle = (half_pi * step) / arc_steps
+                pts.extend((sx1 - radius + radius * math.cos(angle), sy1 - radius + radius * math.sin(angle)))
+            for step in range(arc_steps + 1):
+                angle = (half_pi * step) / arc_steps
+                pts.extend((sx0 + radius - radius * math.sin(angle), sy1 - radius + radius * math.cos(angle)))
+
+            polygons.append(pts)
+
+        return polygons
+
     def _create_or_reposition_faces(
         self,
         canvas: tk.Canvas,
         geometry: tuple[float, list[float], list[float], list[tuple[float, float, float, float]]],
+        half_extent: float,
     ) -> None:
         _, _, _, rectangles = geometry
+        polygons = self._rounded_square_points(rectangles, half_extent)
 
         if len(self._face_ids) != 8:
             for face_id in self._face_ids:
                 canvas.delete(face_id)
 
             self._face_ids = [
-                canvas.create_rectangle(*rectangle, fill="black", outline="")
-                for rectangle in rectangles
+                canvas.create_polygon(*pts, fill="black", outline="")
+                for pts in polygons
             ]
+            self._solid_face_cache = [("normal", "#000000") for _ in self._face_ids]
         else:
-            for face_id, rectangle in zip(self._face_ids, rectangles):
-                canvas.coords(face_id, *rectangle)
+            for face_id, pts in zip(self._face_ids, polygons):
+                canvas.coords(face_id, *pts)
 
         for face_id in self._face_ids:
             canvas.tag_raise(face_id)
 
-    @staticmethod
-    def _axis_weights(
-        coords: list[float],
-        edges: list[float],
-        count: int,
-        sigma: float,
-    ) -> list[list[float]]:
-        inv_two_sigma2 = -0.5 / (sigma * sigma)
-        weights: list[list[float]] = []
+    def _render_solid_faces(
+        self,
+        canvas: tk.Canvas,
+        colors: list[tuple[int, int, int]],
+        strobe_on: bool,
+    ) -> None:
+        if len(self._solid_face_cache) != len(self._face_ids):
+            self._solid_face_cache = [("", "") for _ in self._face_ids]
 
-        for index in range(count):
-            start = edges[index]
-            end = edges[index + 1]
-            axis_row: list[float] = []
-            for pos in coords:
-                if pos < start:
-                    dist = start - pos
-                elif pos > end:
-                    dist = pos - end
-                else:
-                    dist = 0.0
-                axis_row.append(
-                    1.0 if dist == 0.0 else math.exp(dist * dist * inv_two_sigma2)
-                )
-            weights.append(axis_row)
-
-        return weights
+        for index, (face_id, rgb) in enumerate(zip(self._face_ids, colors)):
+            state = "normal" if (strobe_on and max(rgb) > 0) else "hidden"
+            fill = self.rgb_to_hex(rgb)
+            cached = (state, fill)
+            if self._solid_face_cache[index] != cached:
+                canvas.itemconfigure(face_id, fill=fill, state=state)
+                self._solid_face_cache[index] = cached
 
     @staticmethod
-    def _taper_weights(
+    def _taper_factors(
         coords: list[float],
-        weights: list[list[float]],
         inner_min: float,
         inner_max: float,
         padding: float,
-    ) -> None:
+    ) -> list[float]:
         fade_start = padding * 0.65
         fade_span = max(1.0, padding - fade_start)
+        factors: list[float] = []
 
-        for pos_index, pos in enumerate(coords):
+        for pos in coords:
             dist = max(inner_min - pos, 0.0, pos - inner_max)
             if dist <= fade_start:
-                continue
-            t = min(1.0, (dist - fade_start) / fade_span)
-            taper = 1.0 - t * t * (3.0 - 2.0 * t)
-            for row in weights:
-                row[pos_index] *= taper
+                factors.append(1.0)
+            else:
+                t = min(1.0, (dist - fade_start) / fade_span)
+                factors.append(1.0 - t * t * (3.0 - 2.0 * t))
 
-    def _create_glow_photo(
+        return factors
+
+    def _get_base_weight_data(
         self,
-        canvas: tk.Canvas,
         width: int,
         height: int,
-        colors: list[tuple[int, int, int]],
         geometry: tuple[float, list[float], list[float], list[tuple[float, float, float, float]]],
         preset: GlowPreset,
-    ) -> tk.PhotoImage:
+    ) -> tuple[int, int, int, tuple[tuple[float, ...], ...], tuple[float, ...]]:
+        """画面サイズ・プリセット・フロスト設定ごとの各セル重みと外縁テーパーをキャッシュ生成する。"""
+        key = (
+            width,
+            height,
+            preset.max_pixels,
+            preset.min_zoom,
+            self._frost_strength,
+            self._frost_spread,
+        )
+        if self._base_weight_key == key and self._base_weight_data is not None:
+            return self._base_weight_data
+
         face_size, col_edges, row_edges, _ = geometry
 
         padding = face_size * self.GLOW_PADDING_RATIO * self._frost_spread
@@ -412,118 +494,278 @@ class RgbOctRenderer:
         xs = [origin_x + (px + 0.5) * zoom for px in range(render_width)]
         ys = [origin_y + (py + 0.5) * zoom for py in range(render_height)]
 
+        frost_t = min(1.0, self._frost_strength)
+        spread = min(1.5, self._frost_spread)
+        half_extent = self._face_half_extent(face_size, glow_enabled=True)
+        radius = half_extent * self.CORNER_RADIUS_RATIO
+        inner_half = half_extent - radius
+
+        core_sigma = max(
+            self.BLUR_MIN_PX,
+            face_size * self.WASHER_CORE_SIGMA_RATIO * spread * frost_t,
+        )
+        bloom_sigma = max(
+            self.BLUR_MIN_PX,
+            face_size * self.WASHER_BLOOM_SIGMA_RATIO * spread * frost_t,
+        )
         near_sigma = max(1.0, face_size * self.NEAR_SIGMA_RATIO * self._frost_spread)
         far_sigma = max(1.0, face_size * self.FAR_SIGMA_RATIO * self._frost_spread)
-
-        wx_near = self._axis_weights(xs, col_edges, 4, near_sigma)
-        wy_near = self._axis_weights(ys, row_edges, 2, near_sigma)
-        wx_far = self._axis_weights(xs, col_edges, 4, far_sigma)
-        wy_far = self._axis_weights(ys, row_edges, 2, far_sigma)
-
-        self._taper_weights(xs, wx_near, col_edges[0], col_edges[4], padding)
-        self._taper_weights(ys, wy_near, row_edges[0], row_edges[2], padding)
-        self._taper_weights(xs, wx_far, col_edges[0], col_edges[4], padding)
-        self._taper_weights(ys, wy_far, row_edges[0], row_edges[2], padding)
-
-        wx0_n, wx1_n, wx2_n, wx3_n = wx_near
-        wy0_n, wy1_n = wy_near
-        wx0_f, wx1_f, wx2_f, wx3_f = wx_far
-        wy0_f, wy1_f = wy_far
-
-        srgb_to_lin = _SRGB_TO_LINEAR
-        lin = [(srgb_to_lin[r], srgb_to_lin[g], srgb_to_lin[b]) for r, g, b in colors]
-
-        t0r, t0g, t0b = lin[0]
-        t1r, t1g, t1b = lin[1]
-        t2r, t2g, t2b = lin[2]
-        t3r, t3g, t3b = lin[3]
-        b0r, b0g, b0b = lin[4]
-        b1r, b1g, b1b = lin[5]
-        b2r, b2g, b2b = lin[6]
-        b3r, b3g, b3b = lin[7]
-
         near_strength = self.NEAR_STRENGTH * self._frost_strength
         far_strength = self.FAR_STRENGTH * self._frost_strength
-        lut = _LINEAR_TO_SRGB
-        max_lut_index = _LINEAR_LUT_STEPS - 1
-        scale_lut = _LINEAR_TO_LUT_INDEX
-        bayer = _BAYER_4X4
 
-        pixels = bytearray(render_width * render_height * 3)
-        offset = 0
+        max_glow_dist = radius + max(bloom_sigma, near_sigma, far_sigma) * 4.0
+        max_dist2 = max_glow_dist * max_glow_dist
+        lut_steps = 2048
+        max_lut_idx = lut_steps - 1
+        dist2_to_idx = max_lut_idx / max_dist2
+        inv_two_core2 = -0.5 / (core_sigma * core_sigma)
+        inv_two_bloom2 = -0.5 / (bloom_sigma * bloom_sigma)
+        inv_two_near2 = -0.5 / (near_sigma * near_sigma)
+        inv_two_far2 = -0.5 / (far_sigma * far_sigma)
 
-        for py in range(render_height):
-            ny0 = wy0_n[py] * near_strength
-            ny1 = wy1_n[py] * near_strength
-            fy0 = wy0_f[py] * far_strength
-            fy1 = wy1_f[py] * far_strength
+        glow_lut: list[float] = []
+        for index in range(lut_steps):
+            dist = math.sqrt((index / max_lut_idx) * max_dist2)
+            edge_dist = dist - radius
+            if edge_dist <= 0.0:
+                glow_lut.append(1.0)
+            else:
+                edge_d2 = edge_dist * edge_dist
+                washer_w = (
+                    0.62 * math.exp(edge_d2 * inv_two_core2)
+                    + 0.38 * math.exp(edge_d2 * inv_two_bloom2)
+                )
+                scatter_w = (
+                    near_strength * math.exp(edge_d2 * inv_two_near2)
+                    + far_strength * math.exp(edge_d2 * inv_two_far2)
+                )
+                if scatter_w > 1.0:
+                    scatter_w = 1.0
+                glow_lut.append(washer_w + (1.0 - washer_w) * scatter_w)
+        glow_lut_tuple = tuple(glow_lut)
 
-            cn0r = ny0 * t0r + ny1 * b0r
-            cn0g = ny0 * t0g + ny1 * b0g
-            cn0b = ny0 * t0b + ny1 * b0b
-            cn1r = ny0 * t1r + ny1 * b1r
-            cn1g = ny0 * t1g + ny1 * b1g
-            cn1b = ny0 * t1b + ny1 * b1b
-            cn2r = ny0 * t2r + ny1 * b2r
-            cn2g = ny0 * t2g + ny1 * b2g
-            cn2b = ny0 * t2b + ny1 * b2b
-            cn3r = ny0 * t3r + ny1 * b3r
-            cn3g = ny0 * t3g + ny1 * b3g
-            cn3b = ny0 * t3b + ny1 * b3b
+        taper_x = self._taper_factors(xs, col_edges[0], col_edges[4], padding)
+        taper_y = self._taper_factors(ys, row_edges[0], row_edges[2], padding)
 
-            cf0r = fy0 * t0r + fy1 * b0r
-            cf0g = fy0 * t0g + fy1 * b0g
-            cf0b = fy0 * t0b + fy1 * b0b
-            cf1r = fy0 * t1r + fy1 * b1r
-            cf1g = fy0 * t1g + fy1 * b1g
-            cf1b = fy0 * t1b + fy1 * b1b
-            cf2r = fy0 * t2r + fy1 * b2r
-            cf2g = fy0 * t2g + fy1 * b2g
-            cf2b = fy0 * t2b + fy1 * b2b
-            cf3r = fy0 * t3r + fy1 * b3r
-            cf3g = fy0 * t3g + fy1 * b3g
-            cf3b = fy0 * t3b + fy1 * b3b
+        cxs = [0.5 * (col_edges[col] + col_edges[col + 1]) for col in range(4)]
+        cys = [0.5 * (row_edges[row] + row_edges[row + 1]) for row in range(2)]
+        col_dx_idx = [
+            tuple(
+                min(
+                    lut_steps,
+                    int((dx * dx) * dist2_to_idx) if (dx := abs(x_pos - cx) - inner_half) > 0.0 else 0,
+                )
+                for x_pos in xs
+            )
+            for cx in cxs
+        ]
 
-            bayer_row = bayer[py & 3]
+        total_pixels = render_width * render_height
+        cell_bufs = [[0.0] * total_pixels for _ in range(8)]
+        taper_buf = [0.0] * total_pixels
+
+        pos = 0
+        for py, y_pos in enumerate(ys):
+            ty = taper_y[py]
+            row_dx_dy: list[tuple[int, tuple[int, ...], int]] = []
+            for cell_idx in range(8):
+                cy = cys[cell_idx // 4]
+                dy_abs = abs(y_pos - cy) - inner_half
+                dy_idx = int((dy_abs * dy_abs) * dist2_to_idx) if dy_abs > 0.0 else 0
+                if dy_idx < lut_steps:
+                    row_dx_dy.append((cell_idx, col_dx_idx[cell_idx % 4], dy_idx))
 
             for px in range(render_width):
-                nx0, nx1, nx2, nx3 = wx0_n[px], wx1_n[px], wx2_n[px], wx3_n[px]
-                fx0, fx1, fx2, fx3 = wx0_f[px], wx1_f[px], wx2_f[px], wx3_f[px]
+                tx_val = taper_x[px]
+                taper = tx_val * ty if tx_val > 0.0 and ty > 0.0 else 0.0
+                taper_buf[pos] = taper
+                if taper > 0.0:
+                    for cell_idx, dx_row, dy_idx in row_dx_dy:
+                        idx = dx_row[px] + dy_idx
+                        if idx < lut_steps:
+                            cell_bufs[cell_idx][pos] = glow_lut_tuple[idx]
+                pos += 1
 
-                lin_r = (
-                    nx0 * cn0r + nx1 * cn1r + nx2 * cn2r + nx3 * cn3r
-                    + fx0 * cf0r + fx1 * cf1r + fx2 * cf2r + fx3 * cf3r
-                )
-                lin_g = (
-                    nx0 * cn0g + nx1 * cn1g + nx2 * cn2g + nx3 * cn3g
-                    + fx0 * cf0g + fx1 * cf1g + fx2 * cf2g + fx3 * cf3g
-                )
-                lin_b = (
-                    nx0 * cn0b + nx1 * cn1b + nx2 * cn2b + nx3 * cn3b
-                    + fx0 * cf0b + fx1 * cf1b + fx2 * cf2b + fx3 * cf3b
-                )
+        data = (
+            render_width,
+            render_height,
+            zoom,
+            tuple(tuple(buf) for buf in cell_bufs),
+            tuple(taper_buf),
+        )
+        self._base_weight_key = key
+        self._base_weight_data = data
+        self._mask_weight_cache.clear()
+        return data
 
-                dither = bayer_row[px & 3]
+    def _get_mask_weights(
+        self,
+        lit_mask: int,
+        cell_weights: tuple[tuple[float, ...], ...],
+        pixel_taper: tuple[float, ...],
+    ) -> tuple[tuple[int, ...], list[tuple[float, ...]], tuple[float, ...]]:
+        """点灯ビットマスクごとの正規化・テーパー・LUT スケール済み重みをキャッシュ返却する。"""
+        cached = self._mask_weight_cache.get(lit_mask)
+        if cached is not None:
+            return cached
 
-                idx_r = min(max_lut_index, int(lin_r * scale_lut))
-                idx_g = min(max_lut_index, int(lin_g * scale_lut))
-                idx_b = min(max_lut_index, int(lin_b * scale_lut))
+        lit_indices = tuple(i for i in range(8) if lit_mask & (1 << i))
+        lit_cols = [cell_weights[i] for i in lit_indices]
+        total_pixels = len(pixel_taper)
+        scaled = [[0.0] * total_pixels for _ in lit_indices]
+        sum_nw = [0.0] * total_pixels
+        scale_lut = _LINEAR_TO_LUT_INDEX
+        cell_count = len(lit_cols)
 
-                out_r = int(lut[idx_r] + dither + 0.5)
-                out_g = int(lut[idx_g] + dither + 0.5)
-                out_b = int(lut[idx_b] + dither + 0.5)
+        for p in range(total_pixels):
+            taper = pixel_taper[p]
+            if taper <= 0.0:
+                continue
+            total_w = 0.0
+            for col in lit_cols:
+                total_w += col[p]
+            if total_w <= 0.0:
+                continue
 
-                pixels[offset] = 0 if out_r < 0 else (255 if out_r > 255 else out_r)
-                pixels[offset + 1] = 0 if out_g < 0 else (255 if out_g > 255 else out_g)
-                pixels[offset + 2] = 0 if out_b < 0 else (255 if out_b > 255 else out_b)
-                offset += 3
+            taper_scale = taper * scale_lut
+            if total_w > 1.0:
+                factor = taper_scale / total_w
+                sum_nw[p] = taper_scale
+            else:
+                factor = taper_scale
+                sum_nw[p] = total_w * taper_scale
 
+            for k in range(cell_count):
+                w_val = lit_cols[k][p]
+                if w_val > 0.0:
+                    scaled[k][p] = w_val * factor
+
+        entry = (lit_indices, [tuple(buf) for buf in scaled], tuple(sum_nw))
+        if len(self._mask_weight_cache) >= self.MAX_MASK_CACHE_ENTRIES:
+            self._mask_weight_cache.clear()
+        self._mask_weight_cache[lit_mask] = entry
+        return entry
+
+    def _build_glow_ppm_data(
+        self,
+        width: int,
+        height: int,
+        colors: list[tuple[int, int, int]],
+        geometry: tuple[float, list[float], list[float], list[tuple[float, float, float, float]]],
+        preset: GlowPreset,
+    ) -> tuple[bytes, int, int, int]:
+        """角丸正方形ウォッシャーのぼかしと背面散乱光を 1 枚の RGB ピクセル列へ統合生成する。"""
+        render_width, render_height, zoom, cell_weights, pixel_taper = (
+            self._get_base_weight_data(width, height, geometry, preset)
+        )
+
+        lit_mask = 0
+        for idx, rgb in enumerate(colors):
+            if max(rgb) > 0:
+                lit_mask |= 1 << idx
+
+        if lit_mask == 0:
+            return bytes(render_width * render_height * 3), render_width, render_height, zoom
+
+        lit_indices, scaled_weights, sum_nw = self._get_mask_weights(
+            lit_mask,
+            cell_weights,
+            pixel_taper,
+        )
+
+        srgb_to_lin = _SRGB_TO_LINEAR
+        grouped: dict[tuple[float, float, float], list[tuple[float, ...]]] = {}
+        for k, cell_idx in enumerate(lit_indices):
+            r, g, b = colors[cell_idx]
+            lin_rgb = (srgb_to_lin[r], srgb_to_lin[g], srgb_to_lin[b])
+            grouped.setdefault(lin_rgb, []).append(scaled_weights[k])
+
+        color_groups: list[tuple[tuple[float, float, float], tuple[float, ...]]] = []
+        for lin_rgb, group_ws in grouped.items():
+            if len(group_ws) == 1:
+                combined = group_ws[0]
+            else:
+                combined = tuple(map(sum, zip(*group_ws)))
+            color_groups.append((lin_rgb, combined))
+
+        bayer_u8 = _BAYER_LINEAR_U8
+        pixels = bytearray(render_width * render_height * 3)
+        pos = 0
+        offset = 0
+
+        if len(color_groups) == 1:
+            (lr, lg, lb), _ = color_groups[0]
+            for py in range(render_height):
+                bayer_row = bayer_u8[py & 3]
+                for px in range(render_width):
+                    w = sum_nw[pos]
+                    if w > 0.0:
+                        lut_b = bayer_row[px & 3]
+                        pixels[offset] = lut_b[int(w * lr + 0.5)]
+                        pixels[offset + 1] = lut_b[int(w * lg + 0.5)]
+                        pixels[offset + 2] = lut_b[int(w * lb + 0.5)]
+                    pos += 1
+                    offset += 3
+        elif len(color_groups) == 2:
+            (lr0, lg0, lb0), w0_tuple = color_groups[0]
+            (lr1, lg1, lb1), w1_tuple = color_groups[1]
+            for py in range(render_height):
+                bayer_row = bayer_u8[py & 3]
+                for px in range(render_width):
+                    if sum_nw[pos] > 0.0:
+                        w0 = w0_tuple[pos]
+                        w1 = w1_tuple[pos]
+                        lut_b = bayer_row[px & 3]
+                        pixels[offset] = lut_b[int(w0 * lr0 + w1 * lr1 + 0.5)]
+                        pixels[offset + 1] = lut_b[int(w0 * lg0 + w1 * lg1 + 0.5)]
+                        pixels[offset + 2] = lut_b[int(w0 * lb0 + w1 * lb1 + 0.5)]
+                    pos += 1
+                    offset += 3
+        else:
+            for py in range(render_height):
+                bayer_row = bayer_u8[py & 3]
+                for px in range(render_width):
+                    if sum_nw[pos] > 0.0:
+                        r_acc = 0.0
+                        g_acc = 0.0
+                        b_acc = 0.0
+                        for (lr, lg, lb), wt in color_groups:
+                            w = wt[pos]
+                            if w > 0.0:
+                                r_acc += w * lr
+                                g_acc += w * lg
+                                b_acc += w * lb
+                        lut_b = bayer_row[px & 3]
+                        pixels[offset] = lut_b[int(r_acc + 0.5)]
+                        pixels[offset + 1] = lut_b[int(g_acc + 0.5)]
+                        pixels[offset + 2] = lut_b[int(b_acc + 0.5)]
+                    pos += 1
+                    offset += 3
+
+        return bytes(pixels), render_width, render_height, zoom
+
+    def _create_glow_photo(
+        self,
+        canvas: tk.Canvas,
+        width: int,
+        height: int,
+        colors: list[tuple[int, int, int]],
+        geometry: tuple[float, list[float], list[float], list[tuple[float, float, float, float]]],
+        preset: GlowPreset,
+    ) -> tk.PhotoImage:
+        pixels, render_width, render_height, zoom = self._build_glow_ppm_data(
+            width=width,
+            height=height,
+            colors=colors,
+            geometry=geometry,
+            preset=preset,
+        )
         import tkinter as tk
 
         header = f"P6\n{render_width} {render_height}\n255\n".encode("ascii")
         small_photo = tk.PhotoImage(
             master=canvas,
-            data=header + bytes(pixels),
+            data=header + pixels,
             format="PPM",
         )
         return small_photo.zoom(zoom, zoom)
@@ -564,6 +806,10 @@ class RgbOctRenderer:
         self._photo = None
         self._glow_id = None
         self._face_ids.clear()
+        self._solid_face_cache.clear()
         self._last_glow_time = 0.0
         self._last_glow_key = None
         self._geometry_key = None
+        self._base_weight_key = None
+        self._base_weight_data = None
+        self._mask_weight_cache.clear()

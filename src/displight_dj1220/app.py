@@ -7,6 +7,8 @@ import queue
 import signal
 import sys
 import threading
+import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -32,6 +34,7 @@ from .web import WebServer
 
 FRAME_INTERVAL_MS = 16
 TASK_TIMEOUT_SECONDS = 5.0
+RENDER_ERROR_LOG_INTERVAL_SECONDS = 60.0
 
 
 def _import_tkinter() -> Any:
@@ -116,6 +119,9 @@ class DisplightDJ1220App:
         self._running = True
         self._stop_requested = False
         self._dispatcher = MainThreadDispatcher()
+        self._last_render_error_key: tuple[str, str] | None = None
+        self._last_render_error_at = 0.0
+        self._suppressed_render_errors = 0
 
         effective_strength = (
             config.frost_strength if frost_strength_override is None else frost_strength_override
@@ -327,6 +333,10 @@ class DisplightDJ1220App:
         try:
             if not self.root.winfo_exists():
                 return
+        except self._tk.TclError:
+            return
+
+        try:
             cfg = self.get_config()
             dmx_data = self.dmx_state.get_channels(
                 cfg.universe,
@@ -334,8 +344,37 @@ class DisplightDJ1220App:
                 RGB_OCT_CHANNEL_COUNT,
             )
             self.renderer.render(dmx_data, self.canvas)
+            self._last_render_error_key = None
+            self._suppressed_render_errors = 0
         except self._tk.TclError:
-            return
+            try:
+                if not self.root.winfo_exists():
+                    return
+            except self._tk.TclError:
+                return
+        except Exception as error:
+            error_key = (type(error).__name__, str(error))
+            now = time.monotonic()
+            if (
+                self._last_render_error_key != error_key
+                or now - self._last_render_error_at >= RENDER_ERROR_LOG_INTERVAL_SECONDS
+            ):
+                suppressed_note = (
+                    f"（直前まで {self._suppressed_render_errors} 回省略）"
+                    if self._suppressed_render_errors > 0
+                    else ""
+                )
+                print(
+                    f"[Displight DJ1220] 描画エラー: {error}{suppressed_note}\n"
+                    f"{traceback.format_exc().rstrip()}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self._last_render_error_key = error_key
+                self._last_render_error_at = now
+                self._suppressed_render_errors = 0
+            else:
+                self._suppressed_render_errors += 1
 
         self._schedule_next_tick()
 

@@ -278,6 +278,7 @@ class RgbOctTests(unittest.TestCase):
             def __init__(self) -> None:
                 self._next_id = 1
                 self.configs: dict[int, dict[str, Any]] = {}
+                self.rects: dict[int, tuple[float, ...]] = {}
 
             def winfo_width(self) -> int:
                 return 800
@@ -285,17 +286,34 @@ class RgbOctTests(unittest.TestCase):
             def winfo_height(self) -> int:
                 return 600
 
-            def create_rectangle(self, *_args: Any, **kwargs: Any) -> int:
+            def create_rectangle(self, *args: Any, **kwargs: Any) -> int:
                 item_id = self._next_id
                 self._next_id += 1
                 self.configs[item_id] = dict(kwargs)
+                self.rects[item_id] = tuple(float(v) for v in args[:4])
                 return item_id
 
-            def coords(self, _item_id: int, *_args: Any) -> None:
-                pass
+            def create_oval(self, *args: Any, **kwargs: Any) -> int:
+                item_id = self._next_id
+                self._next_id += 1
+                self.configs[item_id] = {**kwargs, "_kind": "oval"}
+                self.rects[item_id] = tuple(float(v) for v in args[:4])
+                return item_id
+
+            def create_polygon(self, *args: Any, **kwargs: Any) -> int:
+                item_id = self._next_id
+                self._next_id += 1
+                self.configs[item_id] = {**kwargs, "_kind": "polygon"}
+                self.rects[item_id] = tuple(float(v) for v in args)
+                return item_id
+
+            def coords(self, item_id: int, *args: Any) -> None:
+                if args:
+                    self.rects[item_id] = tuple(float(v) for v in args)
 
             def delete(self, item_id: int) -> None:
                 self.configs.pop(item_id, None)
+                self.rects.pop(item_id, None)
 
             def tag_raise(self, _item_id: int) -> None:
                 pass
@@ -317,6 +335,8 @@ class RgbOctTests(unittest.TestCase):
         dmx = [2, 0, 0] + [0] * 21 + [255, 0]
         renderer.render(dmx, canvas)  # type: ignore[arg-type]
         self.assertEqual(canvas.configs[1]["state"], "normal")
+        self.assertEqual(canvas.configs[1]["_kind"], "polygon")
+        self.assertEqual(len(canvas.rects[1]), 72)
 
         # frost_strength == 0.0 でもグロー生成をスキップし、低輝度面が維持されること
         canvas2 = _FakeCanvas()
@@ -325,14 +345,269 @@ class RgbOctTests(unittest.TestCase):
         renderer2.render(dmx, canvas2)  # type: ignore[arg-type]
         self.assertEqual(canvas2.configs[1]["state"], "normal")
 
-        # 極小の frost_strength でも低輝度面が消えないこと
+        # 極小の frost_strength でも低輝度面とグローが有効になり、面ポリゴンは表示維持されること
         from unittest.mock import patch
 
         canvas3 = _FakeCanvas()
         renderer3 = RgbOctRenderer(glow_quality="low", frost_strength=0.1)
         with patch.object(renderer3, "_create_glow_photo", return_value="fake-photo"):
             renderer3.render(dmx, canvas3)  # type: ignore[arg-type]
-        self.assertEqual(canvas3.configs[1]["state"], "normal")
+        self.assertEqual(canvas3.configs[renderer3._face_ids[0]]["state"], "normal")
+        self.assertEqual(canvas3.configs[renderer3._face_ids[0]]["fill"], "#020000")
+        self.assertEqual(canvas3.configs[renderer3._glow_id]["state"], "normal")
+
+        # グロー生成がフレーム間引き中でも、面の色替えは即座に追従すること
+        canvas_fast = _FakeCanvas()
+        renderer_fast = RgbOctRenderer(glow_quality="low", frost_strength=1.0)
+        renderer_fast.COLOR_SMOOTHING_SECONDS = 0.0
+        with patch.object(
+            renderer_fast,
+            "_create_glow_photo",
+            return_value="fake-photo",
+        ) as mock_glow:
+            renderer_fast.render([255, 0, 0] + [0] * 21 + [255, 0], canvas_fast)  # type: ignore[arg-type]
+            self.assertEqual(
+                canvas_fast.configs[renderer_fast._face_ids[0]]["fill"],
+                "#ff0000",
+            )
+            renderer_fast.render([0, 0, 255] + [0] * 21 + [255, 0], canvas_fast)  # type: ignore[arg-type]
+        self.assertEqual(mock_glow.call_count, 1)
+        self.assertEqual(
+            canvas_fast.configs[renderer_fast._face_ids[0]]["fill"],
+            "#0000ff",
+        )
+
+        # 統合 PPM グローの中心輝度一致・外周減衰・角丸・隣接赤セルの連続性を検証
+        from displight_dj1220.rgboct import _GLOW_PRESETS
+
+        renderer4 = RgbOctRenderer(glow_quality="low", frost_strength=1.0, frost_spread=1.0)
+        geom4 = renderer4._fixture_geometry(800, 600)
+        red_only_colors = [(255, 0, 0)] + [(0, 0, 0)] * 7
+        preset = _GLOW_PRESETS["low"]
+        assert preset is not None
+        ppm_bytes, ppm_w, ppm_h, zoom = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            red_only_colors,
+            geom4,
+            preset,
+        )
+        self.assertEqual(len(ppm_bytes), ppm_w * ppm_h * 3)
+
+        def pixel_at(px: int, py: int) -> tuple[int, int, int]:
+            pos = (py * ppm_w + px) * 3
+            return (ppm_bytes[pos], ppm_bytes[pos + 1], ppm_bytes[pos + 2])
+
+        origin_x = (800 - ppm_w * zoom) * 0.5
+        origin_y = (600 - ppm_h * zoom) * 0.5
+        _, col_edges, row_edges, _ = geom4
+        cell0_cx = int(((0.5 * (col_edges[0] + col_edges[1])) - origin_x) / zoom)
+        cell0_cy = int(((0.5 * (row_edges[0] + row_edges[1])) - origin_y) / zoom)
+        self.assertEqual(pixel_at(cell0_cx, cell0_cy), (255, 0, 0))
+
+        # 中間輝度 (128, 0, 0) でも中心は面の色とほぼ一致（±1以内）すること
+        dim_ppm, dim_w, _, dim_zoom = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            [(128, 0, 0)] + [(0, 0, 0)] * 7,
+            geom4,
+            preset,
+        )
+        dim_cx = int(((0.5 * (col_edges[0] + col_edges[1])) - (800 - dim_w * dim_zoom) * 0.5) / dim_zoom)
+        dim_cy = int(((0.5 * (row_edges[0] + row_edges[1])) - (600 - (len(dim_ppm) // (dim_w * 3)) * dim_zoom) * 0.5) / dim_zoom)
+        dim_pos = (dim_cy * dim_w + dim_cx) * 3
+        self.assertLessEqual(abs(dim_ppm[dim_pos] - 128), 1)
+        self.assertEqual((dim_ppm[dim_pos + 1], dim_ppm[dim_pos + 2]), (0, 0))
+
+        # 左外縁を跨ぐ赤輝度は外側から中心に向けて単調増加し（±1ディザ許容）、255 に至ること
+        left_reds = [pixel_at(px, cell0_cy)[0] for px in range(0, cell0_cx + 1)]
+        self.assertLess(left_reds[0], 255)
+        self.assertTrue(any(0 < r < 255 for r in left_reds))
+        self.assertTrue(
+            all(left_reds[i] <= left_reds[i + 1] + 1 for i in range(len(left_reds) - 1))
+        )
+        self.assertEqual(left_reds[-1], 255)
+
+        geom_hd = renderer4._fixture_geometry(1920, 1080)
+        renderer_tight = RgbOctRenderer(glow_quality="low", frost_strength=1.0, frost_spread=0.25)
+        tight_ppm, tight_w, tight_h, tight_zoom = renderer_tight._build_glow_ppm_data(
+            1920,
+            1080,
+            red_only_colors,
+            geom_hd,
+            preset,
+        )
+        tight_cy = int(((0.5 * (geom_hd[2][0] + geom_hd[2][1])) - (1080 - tight_h * tight_zoom) * 0.5) / tight_zoom)
+        self.assertLess(tight_ppm[(tight_cy * tight_w) * 3], 60)
+
+        # スロット隅（角丸の外側）が上端中央より暗い（角丸である）こと
+        corner_px = int((col_edges[0] - origin_x) / zoom)
+        corner_py = int((row_edges[0] - origin_y) / zoom)
+        top_edge_py = int(((row_edges[0] + geom4[0] * 0.05) - origin_y) / zoom)
+        self.assertLess(pixel_at(corner_px, corner_py)[0], pixel_at(cell0_cx, top_edge_py)[0])
+
+        # 隣接する同色赤セル間でも色相が純赤のまま自然につながること
+        red_pair_colors = [(255, 0, 0), (255, 0, 0)] + [(0, 0, 0)] * 6
+        pair_ppm, pair_w, pair_h, pair_zoom = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            red_pair_colors,
+            geom4,
+            preset,
+        )
+        pair_ox = (800 - pair_w * pair_zoom) * 0.5
+        pair_oy = (600 - pair_h * pair_zoom) * 0.5
+        seam_px = int((col_edges[1] - pair_ox) / pair_zoom)
+        seam_py = int(((0.5 * (row_edges[0] + row_edges[1])) - pair_oy) / pair_zoom)
+        seam_pos = (seam_py * pair_w + seam_px) * 3
+        self.assertGreater(pair_ppm[seam_pos], 0)
+        self.assertEqual((pair_ppm[seam_pos + 1], pair_ppm[seam_pos + 2]), (0, 0))
+        cell1_cx = int(((0.5 * (col_edges[1] + col_edges[2])) - pair_ox) / pair_zoom)
+        cell1_pos = (seam_py * pair_w + cell1_cx) * 3
+        self.assertEqual(
+            (pair_ppm[cell1_pos], pair_ppm[cell1_pos + 1], pair_ppm[cell1_pos + 2]),
+            (255, 0, 0),
+        )
+
+        # 全8面グレー(128,128,128)でも面と面の間が 128 を超えて過輝度にならないこと
+        gray_ppm, _, _, _ = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            [(128, 128, 128)] * 8,
+            geom4,
+            preset,
+        )
+        self.assertLessEqual(max(gray_ppm), 129)
+
+        # 全8面オレンジ(255,128,0)でも境目で黄色寄りへ色ずれしないこと
+        orange_ppm, orange_w, orange_h, orange_zoom = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            [(255, 128, 0)] * 8,
+            geom4,
+            preset,
+        )
+        orange_ox = (800 - orange_w * orange_zoom) * 0.5
+        orange_oy = (600 - orange_h * orange_zoom) * 0.5
+        orange_px = int((col_edges[1] - orange_ox) / orange_zoom)
+        orange_py = int(((0.5 * (row_edges[0] + row_edges[1])) - orange_oy) / orange_zoom)
+        orange_pos = (orange_py * orange_w + orange_px) * 3
+        self.assertEqual(orange_ppm[orange_pos], 255)
+        self.assertLessEqual(abs(orange_ppm[orange_pos + 1] - 128), 1)
+        self.assertEqual(orange_ppm[orange_pos + 2], 0)
+
+        # 高解像度化 (low: 10000px) と 2色／8色グループ分岐・重みキャッシュ再利用を検証
+        self.assertGreater(ppm_w * ppm_h, 4000)
+        self.assertIsNotNone(renderer4._base_weight_key)
+        self.assertGreaterEqual(len(renderer4._mask_weight_cache), 1)
+
+        two_color_colors = [(255, 0, 0)] * 4 + [(0, 0, 255)] * 4
+        two_ppm, two_w, two_h, two_zoom = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            two_color_colors,
+            geom4,
+            preset,
+        )
+        self.assertEqual(len(two_ppm), two_w * two_h * 3)
+        two_ox = (800 - two_w * two_zoom) * 0.5
+        two_oy = (600 - two_h * two_zoom) * 0.5
+        c0_x = int(((0.5 * (col_edges[0] + col_edges[1])) - two_ox) / two_zoom)
+        c0_y = int(((0.5 * (row_edges[0] + row_edges[1])) - two_oy) / two_zoom)
+        c4_y = int(((0.5 * (row_edges[1] + row_edges[2])) - two_oy) / two_zoom)
+        c0_rgb = (
+            two_ppm[(c0_y * two_w + c0_x) * 3],
+            two_ppm[(c0_y * two_w + c0_x) * 3 + 1],
+            two_ppm[(c0_y * two_w + c0_x) * 3 + 2],
+        )
+        c4_rgb = (
+            two_ppm[(c4_y * two_w + c0_x) * 3],
+            two_ppm[(c4_y * two_w + c0_x) * 3 + 1],
+            two_ppm[(c4_y * two_w + c0_x) * 3 + 2],
+        )
+        self.assertGreater(c0_rgb[0], 200)
+        self.assertEqual(c0_rgb[1], 0)
+        self.assertGreater(c0_rgb[0], c0_rgb[2])
+        self.assertGreater(c4_rgb[2], 200)
+        self.assertEqual(c4_rgb[1], 0)
+        self.assertGreater(c4_rgb[2], c4_rgb[0])
+
+        eight_colors = [
+            (255, 0, 0),
+            (0, 255, 0),
+            (0, 0, 255),
+            (255, 255, 0),
+            (0, 255, 255),
+            (255, 0, 255),
+            (255, 128, 0),
+            (128, 255, 0),
+        ]
+        eight_ppm, eight_w, eight_h, _ = renderer4._build_glow_ppm_data(
+            800,
+            600,
+            eight_colors,
+            geom4,
+            preset,
+        )
+        self.assertEqual(len(eight_ppm), eight_w * eight_h * 3)
+        e0_rgb = (
+            eight_ppm[(c0_y * eight_w + c0_x) * 3],
+            eight_ppm[(c0_y * eight_w + c0_x) * 3 + 1],
+            eight_ppm[(c0_y * eight_w + c0_x) * 3 + 2],
+        )
+        e4_rgb = (
+            eight_ppm[(c4_y * eight_w + c0_x) * 3],
+            eight_ppm[(c4_y * eight_w + c0_x) * 3 + 1],
+            eight_ppm[(c4_y * eight_w + c0_x) * 3 + 2],
+        )
+        self.assertGreater(e0_rgb[0], e0_rgb[1])
+        self.assertGreater(e0_rgb[0], e0_rgb[2])
+        self.assertGreater(e4_rgb[1], e4_rgb[0])
+        self.assertGreater(e4_rgb[2], e4_rgb[0])
+
+        # glow_quality="off" に切り替えるとグローが隠れ、面サイズが通常サイズへ戻ること
+        canvas4 = _FakeCanvas()
+        with patch.object(renderer4, "_create_glow_photo", return_value="fake-photo"):
+            renderer4.render([255, 0, 0] + [0] * 21 + [255, 0], canvas4)  # type: ignore[arg-type]
+        glow_face_xs = canvas4.rects[renderer4._face_ids[0]][0::2]
+        glow_face_w = max(glow_face_xs) - min(glow_face_xs)
+
+        renderer4.set_glow_settings("off", 1.0, 1.0)
+        renderer4.render([255, 0, 0] + [0] * 21 + [255, 0], canvas4)  # type: ignore[arg-type]
+        off_face_xs = canvas4.rects[renderer4._face_ids[0]][0::2]
+        off_face_w = max(off_face_xs) - min(off_face_xs)
+
+        self.assertEqual(canvas4.configs[renderer4._face_ids[0]]["state"], "normal")
+        self.assertEqual(canvas4.configs[renderer4._glow_id]["state"], "hidden")
+        self.assertGreater(off_face_w, glow_face_w)
+        self.assertIsNone(renderer4._base_weight_key)
+        self.assertEqual(len(renderer4._mask_weight_cache), 0)
+
+        # tkinter が利用可能な環境では実 PhotoImage(PPM) の生成と zoom が通ること
+        try:
+            import tkinter as tk
+        except ImportError:
+            return
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            return
+        try:
+            root.withdraw()
+            tk_canvas = tk.Canvas(root, width=800, height=600)
+            renderer_tk = RgbOctRenderer(glow_quality="low", frost_strength=1.0, frost_spread=1.0)
+            photo = renderer_tk._create_glow_photo(
+                tk_canvas,
+                800,
+                600,
+                red_only_colors,
+                geom4,
+                preset,
+            )
+            self.assertGreater(photo.width(), 0)
+            self.assertGreater(photo.height(), 0)
+        finally:
+            root.destroy()
 
 
 class DispatcherTests(unittest.TestCase):
@@ -672,6 +947,109 @@ class AppOverrideTests(unittest.TestCase):
                     # 描画側の実効値は引き続き CLI 上書き値が使われること
                     self.assertEqual(app.renderer.frost_strength, 0.4)
                     self.assertEqual(app.renderer.frost_spread, 1.3)
+                finally:
+                    app.close()
+
+    def test_frost_off_unchanged_save_and_tick_resilience(self) -> None:
+        import threading
+        from unittest.mock import patch
+
+        from displight_dj1220.app import DisplightDJ1220App
+
+        class _DummyWidget:
+            def __init__(self) -> None:
+                self.after_calls = 0
+
+            def winfo_exists(self) -> bool:
+                return True
+
+            def winfo_width(self) -> int:
+                return 800
+
+            def winfo_height(self) -> int:
+                return 600
+
+            def after(self, _ms: int, _fn: Any) -> str:
+                self.after_calls += 1
+                return "after-id"
+
+            def __getattr__(self, _name: str) -> Any:
+                return lambda *_args, **_kwargs: None
+
+        class _DummyTkModule:
+            class TclError(Exception):
+                pass
+
+            @staticmethod
+            def Tk() -> _DummyWidget:
+                return _DummyWidget()
+
+            @staticmethod
+            def Canvas(*_args: Any, **_kwargs: Any) -> _DummyWidget:
+                return _DummyWidget()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = AppConfig(
+                universe=0,
+                start_address=1,
+                glow_quality="low",
+                frost_strength=1.0,
+                frost_spread=1.0,
+                http_host="127.0.0.1",
+                http_port=8080,
+            )
+            save_config(cfg_path, cfg)
+
+            with patch("displight_dj1220.app._import_tkinter", return_value=_DummyTkModule):
+                app = DisplightDJ1220App(
+                    config_path=cfg_path,
+                    config=cfg,
+                    fullscreen=False,
+                    http_port_override=0,
+                )
+                try:
+                    # 描画中に同じ例外が連続してもログ出力が 1 回へ間引きされ、traceback 付き・回復でリセットされること
+                    import contextlib
+                    import io
+
+                    before_afters = app.root.after_calls
+                    err_buf = io.StringIO()
+                    with (
+                        contextlib.redirect_stderr(err_buf),
+                        patch.object(app.renderer, "render", side_effect=RuntimeError("boom")),
+                    ):
+                        for _ in range(5):
+                            app._tick()
+                    stderr_text = err_buf.getvalue()
+                    self.assertEqual(stderr_text.count("描画エラー: boom"), 1)
+                    self.assertIn("Traceback", stderr_text)
+                    self.assertEqual(app._suppressed_render_errors, 4)
+                    self.assertEqual(app.root.after_calls, before_afters + 5)
+
+                    # 通常描画に戻ったらエラー状態と省略カウントがリセットされること
+                    app._tick()
+                    self.assertEqual(app._suppressed_render_errors, 0)
+                    self.assertIsNone(app._last_render_error_key)
+
+                    def save_via_tick(glow: str) -> AppConfig:
+                        result: list[AppConfig] = []
+
+                        def worker() -> None:
+                            result.append(app.update_runtime_settings(0, 1, glow, 1.0, 1.0))
+
+                        t = threading.Thread(target=worker)
+                        t.start()
+                        while t.is_alive():
+                            app._tick()
+                        t.join()
+                        return result[0]
+
+                    # off へ切り替えた後、設定を変更せず再保存してもタイムアウトせず完了すること
+                    first = save_via_tick("off")
+                    self.assertEqual(first.glow_quality, "off")
+                    second = save_via_tick("off")
+                    self.assertEqual(second.glow_quality, "off")
                 finally:
                     app.close()
 
