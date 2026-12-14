@@ -104,6 +104,8 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
   "universe": 0,
   "start_address": 1,
   "glow_quality": "low",
+  "frost_strength": 1.0,
+  "frost_spread": 1.0,
   "artnet_port": 6454,
   "http_host": "0.0.0.0",
   "http_port": 8080,
@@ -137,6 +139,8 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 - **Universe (`0`〜`32767`)**: 受信する Art-Net Universe（0 始まり）。
 - **Start address (`1`〜`487`)**: `RGB OCT` の開始チャンネル。入力すると下に `使用範囲: CH 001 ～ 026 (26ch)` が表示されます。
 - **散乱光 (グロー) 負荷**: `off` / `low` / `high` から選択できます。
+- **フロスト強さ (`0.00`〜`2.00`)**: 散乱光の濃さ（明るさ倍率、既定 `1.00`）をスライダーで調整できます（`0.00` にするとグロー計算もスキップします）。
+- **フロスト広がり (`0.25`〜`2.00`)**: 散乱光のぼけ幅倍率（既定 `1.00`）をスライダーで調整できます。
 - **保存して反映**: 押した瞬間にエラーがなければ `config.json` へ安全に保存され、映像を止めずに即時反映されます。
 
 > `artnet_port`、`http_host`、`http_port`、`web_password`、`fullscreen` はブラウザから誤って変更して接続不能になるのを防ぐため、Web 画面からは変更できません。変更したい場合は `config.json` を直接編集してアプリを再起動してください。
@@ -199,7 +203,7 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 | `off` | グロー計算を完全に停止（8 セグメント矩形のみ描画） | 最も軽量。Pi でストロボ 20Hz や滑らかなフェードを最優先したい場合 |
 | `high` | 最大 32,000px、最小ズーム 2、最大 30Hz 更新 | 高精細な散乱光（PC や十分な余裕がある環境向け） |
 
-実機でストロボを速く点滅させたりフェードを動かしながら、Web 設定画面から切り替えて滑らかに動く設定を選んでください。
+実機でストロボを速く点滅させたりフェードを動かしながら、Web 設定画面から `glow_quality` や「フロスト強さ（`frost_strength`）」「フロスト広がり（`frost_spread`）」を切り替えて、見た目と負荷のバランスを調整してください。起動時だけ一時的に試したい場合は `--frost-strength 0.6 --frost-spread 0.8` のように CLI オプションでも指定できます。
 
 ---
 

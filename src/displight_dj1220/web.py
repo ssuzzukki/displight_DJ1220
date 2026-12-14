@@ -20,6 +20,8 @@ from .config import (
     RGB_OCT_CHANNEL_COUNT,
     AppConfig,
     validate_dmx_patch,
+    validate_frost_spread,
+    validate_frost_strength,
     validate_glow_quality,
 )
 
@@ -34,11 +36,14 @@ class DisplightHost(Protocol):
     def config_path(self) -> Path: ...
     def get_config_warning(self) -> str | None: ...
     def is_web_write_locked(self) -> bool: ...
+    def get_frost_overrides(self) -> dict[str, float | None]: ...
     def update_runtime_settings(
         self,
         universe: int,
         start_address: int,
         glow_quality: str,
+        frost_strength: float,
+        frost_spread: float,
     ) -> AppConfig: ...
     def get_dmx_state(self) -> DmxState: ...
     def get_receiver_status(self) -> dict[str, Any]: ...
@@ -216,8 +221,11 @@ class WebServer:
                     "start_address": cfg.start_address,
                     "end_address": cfg.start_address + RGB_OCT_CHANNEL_COUNT - 1,
                     "glow_quality": cfg.glow_quality,
+                    "frost_strength": cfg.frost_strength,
+                    "frost_spread": cfg.frost_spread,
                     "config_warning": host.get_config_warning(),
                     "web_write_locked": host.is_web_write_locked(),
+                    "cli_overrides": host.get_frost_overrides(),
                     "fixed": {
                         "artnet_port": cfg.artnet_port,
                         "http_host": cfg.http_host,
@@ -271,9 +279,12 @@ class WebServer:
                                 "start_address": cfg.start_address,
                                 "end_address": cfg.start_address + RGB_OCT_CHANNEL_COUNT - 1,
                                 "glow_quality": cfg.glow_quality,
+                                "frost_strength": cfg.frost_strength,
+                                "frost_spread": cfg.frost_spread,
                             },
                             "config_warning": host.get_config_warning(),
                             "web_write_locked": host.is_web_write_locked(),
+                            "cli_overrides": host.get_frost_overrides(),
                             "artnet": {**recv, **stats},
                             "monitor": {
                                 "universe": monitor_universe,
@@ -330,18 +341,29 @@ class WebServer:
                     return
 
                 try:
+                    current_cfg = host.get_config()
                     universe, start_address = validate_dmx_patch(
                         data.get("universe"),
                         data.get("start_address"),
                     )
-                    raw_glow = data.get("glow_quality", host.get_config().glow_quality)
+                    raw_glow = data.get("glow_quality", current_cfg.glow_quality)
                     glow_quality = validate_glow_quality(raw_glow)
+                    raw_strength = data.get("frost_strength", current_cfg.frost_strength)
+                    frost_strength = validate_frost_strength(raw_strength)
+                    raw_spread = data.get("frost_spread", current_cfg.frost_spread)
+                    frost_spread = validate_frost_spread(raw_spread)
                 except ValueError as error:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
                     return
 
                 try:
-                    updated = host.update_runtime_settings(universe, start_address, glow_quality)
+                    updated = host.update_runtime_settings(
+                        universe,
+                        start_address,
+                        glow_quality,
+                        frost_strength,
+                        frost_spread,
+                    )
                 except ValueError as error:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, str(error))
                     return

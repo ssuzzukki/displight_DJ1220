@@ -10,7 +10,15 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import tkinter as tk
 
-from .config import DEFAULT_GLOW_QUALITY, RGB_OCT_CHANNEL_COUNT, validate_glow_quality
+from .config import (
+    DEFAULT_FROST_SPREAD,
+    DEFAULT_FROST_STRENGTH,
+    DEFAULT_GLOW_QUALITY,
+    RGB_OCT_CHANNEL_COUNT,
+    validate_frost_spread,
+    validate_frost_strength,
+    validate_glow_quality,
+)
 
 
 @dataclass(frozen=True)
@@ -89,8 +97,15 @@ class RgbOctRenderer:
     COLOR_SMOOTHING_SECONDS = 0.045
     DARK_FACE_THRESHOLD = 4
 
-    def __init__(self, glow_quality: str = DEFAULT_GLOW_QUALITY) -> None:
+    def __init__(
+        self,
+        glow_quality: str = DEFAULT_GLOW_QUALITY,
+        frost_strength: float = DEFAULT_FROST_STRENGTH,
+        frost_spread: float = DEFAULT_FROST_SPREAD,
+    ) -> None:
         self._glow_quality = validate_glow_quality(glow_quality)
+        self._frost_strength = validate_frost_strength(frost_strength)
+        self._frost_spread = validate_frost_spread(frost_spread)
         self._strobe_started_at: float | None = None
         self._previous_strobe = 0
         self._current_colors: list[list[float]] | None = None
@@ -107,16 +122,41 @@ class RgbOctRenderer:
     def glow_quality(self) -> str:
         return self._glow_quality
 
-    def set_glow_quality(self, glow_quality: str) -> None:
-        """グロー描画品質を切り替える。"""
-        normalized = validate_glow_quality(glow_quality)
-        if normalized == self._glow_quality:
+    @property
+    def frost_strength(self) -> float:
+        return self._frost_strength
+
+    @property
+    def frost_spread(self) -> float:
+        return self._frost_spread
+
+    def set_glow_settings(
+        self,
+        glow_quality: str,
+        frost_strength: float,
+        frost_spread: float,
+    ) -> None:
+        """グロー描画品質とフロスト強さ・広がりを切り替える。"""
+        normalized_quality = validate_glow_quality(glow_quality)
+        normalized_strength = validate_frost_strength(frost_strength)
+        normalized_spread = validate_frost_spread(frost_spread)
+        if (
+            normalized_quality == self._glow_quality
+            and normalized_strength == self._frost_strength
+            and normalized_spread == self._frost_spread
+        ):
             return
-        self._glow_quality = normalized
+        self._glow_quality = normalized_quality
+        self._frost_strength = normalized_strength
+        self._frost_spread = normalized_spread
         self._last_glow_key = None
         self._last_glow_time = 0.0
-        if normalized == "off":
+        if normalized_quality == "off" or normalized_strength <= 0.0:
             self._photo = None
+
+    def set_glow_quality(self, glow_quality: str) -> None:
+        """グロー描画品質を切り替える。"""
+        self.set_glow_settings(glow_quality, self._frost_strength, self._frost_spread)
 
     def on_create(self, canvas: tk.Canvas) -> None:
         """描画キャンバスを初期化する。"""
@@ -155,7 +195,12 @@ class RgbOctRenderer:
             self._last_glow_time = 0.0
 
         preset = _GLOW_PRESETS[self._glow_quality]
-        dark_threshold = 0 if preset is None else self.DARK_FACE_THRESHOLD
+        glow_enabled = preset is not None and self._frost_strength > 0.0
+        dark_threshold = (
+            round(self.DARK_FACE_THRESHOLD * min(1.0, self._frost_strength))
+            if glow_enabled
+            else 0
+        )
 
         for face_id, rgb in zip(self._face_ids, colors):
             face_visible = strobe_on and max(rgb) > dark_threshold
@@ -165,7 +210,7 @@ class RgbOctRenderer:
                 state="normal" if face_visible else "hidden",
             )
 
-        if preset is None:
+        if not glow_enabled:
             if self._glow_id is not None:
                 canvas.itemconfigure(self._glow_id, state="hidden")
             return
@@ -350,7 +395,7 @@ class RgbOctRenderer:
     ) -> tk.PhotoImage:
         face_size, col_edges, row_edges, _ = geometry
 
-        padding = face_size * self.GLOW_PADDING_RATIO
+        padding = face_size * self.GLOW_PADDING_RATIO * self._frost_spread
         box_w = min(float(width), (col_edges[4] - col_edges[0]) + padding * 2.0)
         box_h = min(float(height), (row_edges[2] - row_edges[0]) + padding * 2.0)
 
@@ -367,8 +412,8 @@ class RgbOctRenderer:
         xs = [origin_x + (px + 0.5) * zoom for px in range(render_width)]
         ys = [origin_y + (py + 0.5) * zoom for py in range(render_height)]
 
-        near_sigma = max(1.0, face_size * self.NEAR_SIGMA_RATIO)
-        far_sigma = max(1.0, face_size * self.FAR_SIGMA_RATIO)
+        near_sigma = max(1.0, face_size * self.NEAR_SIGMA_RATIO * self._frost_spread)
+        far_sigma = max(1.0, face_size * self.FAR_SIGMA_RATIO * self._frost_spread)
 
         wx_near = self._axis_weights(xs, col_edges, 4, near_sigma)
         wy_near = self._axis_weights(ys, row_edges, 2, near_sigma)
@@ -397,8 +442,8 @@ class RgbOctRenderer:
         b2r, b2g, b2b = lin[6]
         b3r, b3g, b3b = lin[7]
 
-        near_strength = self.NEAR_STRENGTH
-        far_strength = self.FAR_STRENGTH
+        near_strength = self.NEAR_STRENGTH * self._frost_strength
+        far_strength = self.FAR_STRENGTH * self._frost_strength
         lut = _LINEAR_TO_SRGB
         max_lut_index = _LINEAR_LUT_STEPS - 1
         scale_lut = _LINEAR_TO_LUT_INDEX

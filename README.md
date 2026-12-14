@@ -10,7 +10,7 @@ Raspberry Pi 単一ディスプレイ用の `RGB OCT`（26ch）仮想照明ア�
 ## 主な特徴
 
 - **ランチャーなし・1 ウィンドウ**: 起動時からフルスクリーン＋カーソル非表示で `RGB OCT`（4列×2段の 8 分割 RGB＋フロスト表現）のみを表示します。
-- **ネットワーク経由で設定・監視**: 内蔵 Web サーバー（既定 `http://<ラズパイIP>:8080/`）から `Universe`、`Start address`、`glow_quality`（`off` / `low` / `high`）をリアルタイム変更して `config.json` に保存でき、パッチ中 Universe ごとの Art-Net 受信状態と 512ch DMX 値も確認できます。
+- **ネットワーク経由で設定・監視**: 内蔵 Web サーバー（既定 `http://<ラズパイIP>:8080/`）から `Universe`、`Start address`、`glow_quality`（`off` / `low` / `high`）、`frost_strength`（`0.0`〜`2.0`）、`frost_spread`（`0.25`〜`2.0`）をリアルタイム変更して `config.json` に保存でき、パッチ中 Universe ごとの Art-Net 受信状態と 512ch DMX 値も確認できます。
 - **現場向けフェイルセーフ**: `config.json` が破損していても `config.json` を上書きせず `config.json.bad` に退避してメモリ上の既定値で起動します（`web_password` が読めれば引き継ぎ、読めない場合は Web 変更をロックします。すでに `.bad` がある場合は日時付き名前に繰り上げて前のファイルも残します）。警告やロックを解除するには `config.json.bad` を修正して `config.json` に戻してから再起動してください。Web ポートが使用中でも照明表示は継続します。
 - **外部ランタイム依存なし**: Python `3.11` 以上の標準ライブラリ（`tkinter`, `socket`, `http.server`, `threading` 等）のみで動作します。
 
@@ -46,6 +46,8 @@ uv run displight-dj1220 --windowed
 | `--config <パス>` | 設定ファイル `config.json` のパス（既定: カレントディレクトリの `config.json`） |
 | `--windowed` | フルスクリーンにせず `800x600` のウィンドウで起動（`F11` / `Esc` で全画面切替可） |
 | `--port <番号>` | Web 設定画面の待ち受けポートを一時的に上書き |
+| `--frost-strength <値>` | フロスト強さ倍率 (`0.0`〜`2.0`) を起動中のみ一時的に上書き |
+| `--frost-spread <値>` | フロスト広がり倍率 (`0.25`〜`2.0`) を起動中のみ一時的に上書き |
 
 終了ショートカット：`Ctrl+Q`（またはコンソールから `Ctrl+C`）
 
@@ -58,6 +60,8 @@ uv run displight-dj1220 --windowed
 | `universe` | `0` | Web UI / ファイル | 受信する Art-Net Universe（**0 始まり**: `0`〜`32767`） |
 | `start_address` | `1` | Web UI / ファイル | 開始アドレス（`1`〜`487`、26ch 使用） |
 | `glow_quality` | `"low"` | Web UI / ファイル | 散乱光負荷（`"off"` / `"low"` / `"high"`） |
+| `frost_strength` | `1.0` | Web UI / ファイル | フロスト強さ倍率（`0.0`〜`2.0`、`0.0` でグロー非表示） |
+| `frost_spread` | `1.0` | Web UI / ファイル | フロスト広がり倍率（`0.25`〜`2.0`） |
 | `artnet_port` | `6454` | ファイル編集＋再起動 | Art-Net UDP 待ち受けポート |
 | `http_host` | `"0.0.0.0"` | ファイル編集＋再起動 | Web 設定画面の待ち受け IP |
 | `http_port` | `8080` | ファイル編集＋再起動 | Web 設定画面の待ち受けポート |

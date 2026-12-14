@@ -28,6 +28,8 @@ from displight_dj1220.config import (
     load_or_create_config,
     save_config,
     validate_dmx_patch,
+    validate_frost_spread,
+    validate_frost_strength,
     validate_glow_quality,
 )
 from displight_dj1220.rgboct import RgbOctRenderer
@@ -75,15 +77,22 @@ class _StubHost:
     def is_web_write_locked(self) -> bool:
         return self._web_write_locked
 
+    def get_frost_overrides(self) -> dict[str, float | None]:
+        return {"frost_strength": None, "frost_spread": None}
+
     def update_runtime_settings(
         self,
         universe: int,
         start_address: int,
         glow_quality: str,
+        frost_strength: float,
+        frost_spread: float,
     ) -> AppConfig:
         u, addr = validate_dmx_patch(universe, start_address)
         glow = validate_glow_quality(glow_quality)
-        self._cfg = self._cfg.with_runtime_settings(u, addr, glow)
+        strength = validate_frost_strength(frost_strength)
+        spread = validate_frost_spread(frost_spread)
+        self._cfg = self._cfg.with_runtime_settings(u, addr, glow, strength, spread)
         save_config(self._config_path, self._cfg)
         self._warning = None
         return self._cfg
@@ -104,8 +113,10 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cfg.universe, 0)
             self.assertEqual(cfg.start_address, 1)
             self.assertEqual(cfg.glow_quality, "low")
+            self.assertEqual(cfg.frost_strength, 1.0)
+            self.assertEqual(cfg.frost_spread, 1.0)
 
-            updated = cfg.with_runtime_settings(3, 100, "off")
+            updated = cfg.with_runtime_settings(3, 100, "off", 0.5, 1.5)
             save_config(cfg_path, updated)
             self.assertFalse(cfg_path.with_name("config.json.tmp").exists())
 
@@ -113,6 +124,8 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(reloaded.universe, 3)
             self.assertEqual(reloaded.start_address, 100)
             self.assertEqual(reloaded.glow_quality, "off")
+            self.assertEqual(reloaded.frost_strength, 0.5)
+            self.assertEqual(reloaded.frost_spread, 1.5)
 
     def test_load_config_with_fallback_on_broken_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,6 +202,19 @@ class ConfigTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             validate_glow_quality("ultra")
+
+        self.assertEqual(validate_frost_strength(0), 0.0)
+        self.assertEqual(validate_frost_strength(2.0), 2.0)
+        self.assertEqual(validate_frost_spread(0.25), 0.25)
+        self.assertEqual(validate_frost_spread(2), 2.0)
+
+        for bad_strength in (-0.1, 2.1, True, "1.0", float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                validate_frost_strength(bad_strength)
+
+        for bad_spread in (0.2, 2.1, False, "1.0", float("nan"), float("-inf")):
+            with self.assertRaises(ValueError):
+                validate_frost_spread(bad_spread)
 
 
 class ArtNetTests(unittest.TestCase):
@@ -274,6 +300,15 @@ class RgbOctTests(unittest.TestCase):
             def tag_raise(self, _item_id: int) -> None:
                 pass
 
+            def create_image(self, *_args: Any, **_kwargs: Any) -> int:
+                item_id = self._next_id
+                self._next_id += 1
+                self.configs[item_id] = dict(_kwargs)
+                return item_id
+
+            def tag_lower(self, _item_id: int) -> None:
+                pass
+
             def itemconfigure(self, item_id: int, **kwargs: Any) -> None:
                 self.configs.setdefault(item_id, {}).update(kwargs)
 
@@ -282,6 +317,22 @@ class RgbOctTests(unittest.TestCase):
         dmx = [2, 0, 0] + [0] * 21 + [255, 0]
         renderer.render(dmx, canvas)  # type: ignore[arg-type]
         self.assertEqual(canvas.configs[1]["state"], "normal")
+
+        # frost_strength == 0.0 でもグロー生成をスキップし、低輝度面が維持されること
+        canvas2 = _FakeCanvas()
+        renderer2 = RgbOctRenderer(glow_quality="high", frost_strength=0.0, frost_spread=1.5)
+        self.assertEqual((renderer2.frost_strength, renderer2.frost_spread), (0.0, 1.5))
+        renderer2.render(dmx, canvas2)  # type: ignore[arg-type]
+        self.assertEqual(canvas2.configs[1]["state"], "normal")
+
+        # 極小の frost_strength でも低輝度面が消えないこと
+        from unittest.mock import patch
+
+        canvas3 = _FakeCanvas()
+        renderer3 = RgbOctRenderer(glow_quality="low", frost_strength=0.1)
+        with patch.object(renderer3, "_create_glow_photo", return_value="fake-photo"):
+            renderer3.render(dmx, canvas3)  # type: ignore[arg-type]
+        self.assertEqual(canvas3.configs[1]["state"], "normal")
 
 
 class DispatcherTests(unittest.TestCase):
@@ -343,6 +394,8 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual(body["universe"], 0)
                     self.assertEqual(body["start_address"], 1)
                     self.assertEqual(body["glow_quality"], "low")
+                    self.assertEqual(body["frost_strength"], 1.0)
+                    self.assertEqual(body["frost_spread"], 1.0)
                     self.assertEqual(body["config_warning"], "テスト警告")
                     self.assertEqual(body["channel_count"], 26)
                     self.assertEqual(body["fixed"]["http_port"], server.server_port)
@@ -361,7 +414,13 @@ class WebServerTests(unittest.TestCase):
                 req = Request(
                     f"{base_url}/api/config",
                     data=json.dumps(
-                        {"universe": 2, "start_address": 400, "glow_quality": "off"}
+                        {
+                            "universe": 2,
+                            "start_address": 400,
+                            "glow_quality": "off",
+                            "frost_strength": 0.75,
+                            "frost_spread": 1.25,
+                        }
                     ).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -372,10 +431,57 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual(updated["universe"], 2)
                     self.assertEqual(updated["start_address"], 400)
                     self.assertEqual(updated["glow_quality"], "off")
+                    self.assertEqual(updated["frost_strength"], 0.75)
+                    self.assertEqual(updated["frost_spread"], 1.25)
 
                 saved = load_or_create_config(cfg_path)
-                self.assertEqual((saved.universe, saved.start_address, saved.glow_quality), (2, 400, "off"))
+                self.assertEqual(
+                    (
+                        saved.universe,
+                        saved.start_address,
+                        saved.glow_quality,
+                        saved.frost_strength,
+                        saved.frost_spread,
+                    ),
+                    (2, 400, "off", 0.75, 1.25),
+                )
                 self.assertEqual(saved.http_port, 8080)
+
+                # frost_strength / frost_spread を省略した POST では現在値が維持されること
+                omit_frost_req = Request(
+                    f"{base_url}/api/config",
+                    data=json.dumps(
+                        {"universe": 2, "start_address": 120, "glow_quality": "low"}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(omit_frost_req) as resp:
+                    self.assertEqual(resp.status, 200)
+                    omitted_res = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(omitted_res["universe"], 2)
+                    self.assertEqual(omitted_res["start_address"], 120)
+                    self.assertEqual(omitted_res["glow_quality"], "low")
+                    self.assertEqual(omitted_res["frost_strength"], 0.75)
+                    self.assertEqual(omitted_res["frost_spread"], 1.25)
+
+                saved_after_omit = load_or_create_config(cfg_path)
+                self.assertEqual(
+                    (saved_after_omit.frost_strength, saved_after_omit.frost_spread),
+                    (0.75, 1.25),
+                )
+
+                bad_frost_req = Request(
+                    f"{base_url}/api/config",
+                    data=json.dumps(
+                        {"universe": 2, "start_address": 400, "frost_strength": 3.0}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as ctx:
+                    urlopen(bad_frost_req)
+                self.assertEqual(ctx.exception.code, 400)
 
                 bad_req = Request(
                     f"{base_url}/api/config",
@@ -391,6 +497,9 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     state = json.loads(resp.read().decode("utf-8"))
                     self.assertEqual(state["config"]["universe"], 2)
+                    self.assertEqual(state["config"]["frost_strength"], 0.75)
+                    self.assertEqual(state["config"]["frost_spread"], 1.25)
+                    self.assertEqual(state["cli_overrides"], {"frost_strength": None, "frost_spread": None})
                     self.assertEqual(state["monitor"]["universe"], 2)
                     self.assertEqual(state["monitor"]["channels"][:2], [123, 234])
                     self.assertTrue(state["artnet"]["target_universe_active"])
@@ -465,19 +574,106 @@ class CliModuleTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertIn("displight-dj1220", proc.stdout)
         self.assertIn("--windowed", proc.stdout)
+        self.assertIn("--frost-strength", proc.stdout)
+        self.assertIn("--frost-spread", proc.stdout)
 
     def test_invalid_port_exits_cleanly(self) -> None:
         env = os.environ.copy()
         env["PYTHONPATH"] = str(SRC_DIR)
-        proc = subprocess.run(
-            [sys.executable, "-m", "displight_dj1220", "--port", "99999"],
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 2)
-        self.assertNotIn("Traceback", proc.stderr)
+        for bad_args in (
+            ["--port", "99999"],
+            ["--frost-strength", "-0.1"],
+            ["--frost-spread", "0.1"],
+        ):
+            proc = subprocess.run(
+                [sys.executable, "-m", "displight_dj1220", *bad_args],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertNotIn("Traceback", proc.stderr)
+
+
+class AppOverrideTests(unittest.TestCase):
+    def test_cli_frost_override_not_saved_to_config_json(self) -> None:
+        import threading
+        from unittest.mock import patch
+
+        from displight_dj1220.app import DisplightDJ1220App
+
+        class _DummyWidget:
+            def __getattr__(self, _name: str) -> Any:
+                return lambda *_args, **_kwargs: None
+
+        class _DummyTkModule:
+            class TclError(Exception):
+                pass
+
+            @staticmethod
+            def Tk() -> _DummyWidget:
+                return _DummyWidget()
+
+            @staticmethod
+            def Canvas(*_args: Any, **_kwargs: Any) -> _DummyWidget:
+                return _DummyWidget()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = AppConfig(
+                universe=0,
+                start_address=1,
+                glow_quality="low",
+                frost_strength=1.0,
+                frost_spread=1.0,
+                http_host="127.0.0.1",
+                http_port=8080,
+            )
+            save_config(cfg_path, cfg)
+
+            with patch("displight_dj1220.app._import_tkinter", return_value=_DummyTkModule):
+                app = DisplightDJ1220App(
+                    config_path=cfg_path,
+                    config=cfg,
+                    fullscreen=False,
+                    http_port_override=0,
+                    frost_strength_override=0.4,
+                    frost_spread_override=None,
+                )
+                try:
+                    self.assertEqual(app.renderer.frost_strength, 0.4)
+                    self.assertEqual(
+                        app.get_frost_overrides(),
+                        {"frost_strength": 0.4, "frost_spread": None},
+                    )
+
+                    updated_holder: list[AppConfig] = []
+
+                    def worker() -> None:
+                        updated_holder.append(
+                            app.update_runtime_settings(3, 50, "high", 0.4, 1.3)
+                        )
+
+                    t = threading.Thread(target=worker)
+                    t.start()
+                    while t.is_alive():
+                        app._dispatcher.drain()
+                    t.join()
+
+                    saved = load_or_create_config(cfg_path)
+                    self.assertEqual(saved.universe, 3)
+                    self.assertEqual(saved.start_address, 50)
+                    self.assertEqual(saved.glow_quality, "high")
+                    # CLI 上書き中の frost_strength は config.json に保存されないこと
+                    self.assertEqual(saved.frost_strength, 1.0)
+                    # 上書きされていない frost_spread は保存されること
+                    self.assertEqual(saved.frost_spread, 1.3)
+                    # 描画側の実効値は引き続き CLI 上書き値が使われること
+                    self.assertEqual(app.renderer.frost_strength, 0.4)
+                    self.assertEqual(app.renderer.frost_spread, 1.3)
+                finally:
+                    app.close()
 
 
 if __name__ == "__main__":

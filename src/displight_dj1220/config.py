@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -17,6 +18,14 @@ MAX_START_ADDRESS = DMX_CHANNEL_COUNT - RGB_OCT_CHANNEL_COUNT + 1
 GLOW_QUALITIES = ("off", "low", "high")
 DEFAULT_GLOW_QUALITY = "low"
 
+DEFAULT_FROST_STRENGTH = 1.0
+MIN_FROST_STRENGTH = 0.0
+MAX_FROST_STRENGTH = 2.0
+
+DEFAULT_FROST_SPREAD = 1.0
+MIN_FROST_SPREAD = 0.25
+MAX_FROST_SPREAD = 2.0
+
 DEFAULT_ARTNET_PORT = 6454
 DEFAULT_HTTP_HOST = "0.0.0.0"
 DEFAULT_HTTP_PORT = 8080
@@ -29,6 +38,8 @@ class AppConfig:
     universe: int = 0
     start_address: int = 1
     glow_quality: str = DEFAULT_GLOW_QUALITY
+    frost_strength: float = DEFAULT_FROST_STRENGTH
+    frost_spread: float = DEFAULT_FROST_SPREAD
     artnet_port: int = DEFAULT_ARTNET_PORT
     http_host: str = DEFAULT_HTTP_HOST
     http_port: int = DEFAULT_HTTP_PORT
@@ -40,12 +51,16 @@ class AppConfig:
         universe: int,
         start_address: int,
         glow_quality: str,
+        frost_strength: float | None = None,
+        frost_spread: float | None = None,
     ) -> "AppConfig":
         """Web から変更可能な設定だけを更新した新しい設定を返す。"""
         return AppConfig(
             universe=universe,
             start_address=start_address,
             glow_quality=glow_quality,
+            frost_strength=self.frost_strength if frost_strength is None else frost_strength,
+            frost_spread=self.frost_spread if frost_spread is None else frost_spread,
             artnet_port=self.artnet_port,
             http_host=self.http_host,
             http_port=self.http_port,
@@ -99,6 +114,35 @@ def validate_glow_quality(value: Any) -> str:
     return normalized
 
 
+def _require_finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} は数値で指定してください。")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"{name} は有限の数値で指定してください。")
+    return result
+
+
+def validate_frost_strength(value: Any) -> float:
+    """フロスト強さ倍率を検証する。"""
+    strength = _require_finite_float(value, "frost_strength")
+    if not MIN_FROST_STRENGTH <= strength <= MAX_FROST_STRENGTH:
+        raise ValueError(
+            f"frost_strength は {MIN_FROST_STRENGTH}～{MAX_FROST_STRENGTH} で指定してください。"
+        )
+    return round(strength, 3)
+
+
+def validate_frost_spread(value: Any) -> float:
+    """フロスト広がり倍率を検証する。"""
+    spread = _require_finite_float(value, "frost_spread")
+    if not MIN_FROST_SPREAD <= spread <= MAX_FROST_SPREAD:
+        raise ValueError(
+            f"frost_spread は {MIN_FROST_SPREAD}～{MAX_FROST_SPREAD} で指定してください。"
+        )
+    return round(spread, 3)
+
+
 def validate_port(value: Any, name: str) -> int:
     """UDP/TCP ポート番号を検証する。"""
     port = _require_int(value, name)
@@ -120,6 +164,8 @@ def validate_config(raw: dict[str, Any]) -> AppConfig:
         merged["start_address"],
     )
     glow_quality = validate_glow_quality(merged["glow_quality"])
+    frost_strength = validate_frost_strength(merged["frost_strength"])
+    frost_spread = validate_frost_spread(merged["frost_spread"])
     artnet_port = validate_port(merged["artnet_port"], "artnet_port")
     http_port = validate_port(merged["http_port"], "http_port")
 
@@ -139,6 +185,8 @@ def validate_config(raw: dict[str, Any]) -> AppConfig:
         universe=universe,
         start_address=start_address,
         glow_quality=glow_quality,
+        frost_strength=frost_strength,
+        frost_spread=frost_spread,
         artnet_port=artnet_port,
         http_host=http_host.strip(),
         http_port=http_port,
@@ -275,6 +323,8 @@ def save_config(path: Path, cfg: AppConfig) -> None:
     """設定を一時ファイル経由で原子的に保存する。"""
     validate_dmx_patch(cfg.universe, cfg.start_address)
     validate_glow_quality(cfg.glow_quality)
+    validate_frost_strength(cfg.frost_strength)
+    validate_frost_spread(cfg.frost_spread)
     validate_port(cfg.artnet_port, "artnet_port")
     validate_port(cfg.http_port, "http_port")
 

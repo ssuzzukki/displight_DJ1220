@@ -22,6 +22,8 @@ from .config import (
     load_config_with_fallback,
     save_config,
     validate_dmx_patch,
+    validate_frost_spread,
+    validate_frost_strength,
     validate_glow_quality,
     validate_port,
 )
@@ -100,19 +102,33 @@ class DisplightDJ1220App:
         config_warning: str | None = None,
         web_write_locked: bool = False,
         http_port_override: int | None = None,
+        frost_strength_override: float | None = None,
+        frost_spread_override: float | None = None,
     ) -> None:
         self._config_path = config_path
         self._config_lock = threading.RLock()
         self._config = config
         self._config_warning = config_warning
         self._web_write_locked = web_write_locked
+        self._frost_strength_override = frost_strength_override
+        self._frost_spread_override = frost_spread_override
         self._fullscreen = fullscreen
         self._running = True
         self._stop_requested = False
         self._dispatcher = MainThreadDispatcher()
 
+        effective_strength = (
+            config.frost_strength if frost_strength_override is None else frost_strength_override
+        )
+        effective_spread = (
+            config.frost_spread if frost_spread_override is None else frost_spread_override
+        )
         self.dmx_state = DmxState()
-        self.renderer = RgbOctRenderer(glow_quality=config.glow_quality)
+        self.renderer = RgbOctRenderer(
+            glow_quality=config.glow_quality,
+            frost_strength=effective_strength,
+            frost_spread=effective_spread,
+        )
 
         self._tk = _import_tkinter()
         try:
@@ -180,7 +196,8 @@ class DisplightDJ1220App:
         print(
             f"[Displight DJ1220] RGB OCT (26ch) 起動: "
             f"Universe={config.universe}, StartAddress={config.start_address}, "
-            f"Glow={config.glow_quality}, Art-Net UDP={config.artnet_port}",
+            f"Glow={config.glow_quality}, Frost={effective_strength:.2f}/{effective_spread:.2f}, "
+            f"Art-Net UDP={config.artnet_port}",
             flush=True,
         )
         for url in urls:
@@ -224,6 +241,12 @@ class DisplightDJ1220App:
         with self._config_lock:
             return self._web_write_locked
 
+    def get_frost_overrides(self) -> dict[str, float | None]:
+        return {
+            "frost_strength": self._frost_strength_override,
+            "frost_spread": self._frost_spread_override,
+        }
+
     def get_dmx_state(self) -> DmxState:
         return self.dmx_state
 
@@ -235,22 +258,49 @@ class DisplightDJ1220App:
         universe: int,
         start_address: int,
         glow_quality: str,
+        frost_strength: float,
+        frost_spread: float,
     ) -> AppConfig:
         """Web API からの変更依頼をメインスレッドで検証・保存・反映する。"""
         u, addr = validate_dmx_patch(universe, start_address)
         glow = validate_glow_quality(glow_quality)
+        strength = validate_frost_strength(frost_strength)
+        spread = validate_frost_spread(frost_spread)
 
         def _apply() -> AppConfig:
             with self._config_lock:
                 if self._web_write_locked:
                     raise PermissionError("設定変更はロックされています。")
-                updated = self._config.with_runtime_settings(u, addr, glow)
+                saved_strength = (
+                    strength
+                    if self._frost_strength_override is None
+                    else self._config.frost_strength
+                )
+                saved_spread = (
+                    spread
+                    if self._frost_spread_override is None
+                    else self._config.frost_spread
+                )
+                updated = self._config.with_runtime_settings(
+                    u, addr, glow, saved_strength, saved_spread
+                )
                 save_config(self._config_path, updated)
                 self._config = updated
                 self._config_warning = None
-            self.renderer.set_glow_quality(glow)
+            effective_strength = (
+                saved_strength
+                if self._frost_strength_override is None
+                else self._frost_strength_override
+            )
+            effective_spread = (
+                saved_spread
+                if self._frost_spread_override is None
+                else self._frost_spread_override
+            )
+            self.renderer.set_glow_settings(glow, effective_strength, effective_spread)
             print(
-                f"[Displight DJ1220] 設定更新: Universe={u}, StartAddress={addr}, Glow={glow}",
+                f"[Displight DJ1220] 設定更新: Universe={u}, StartAddress={addr}, "
+                f"Glow={glow}, Frost={effective_strength:.2f}/{effective_spread:.2f}",
                 flush=True,
             )
             return updated
@@ -328,10 +378,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Web 設定画面の待ち受けポートを一時的に上書きする",
     )
+    parser.add_argument(
+        "--frost-strength",
+        type=float,
+        default=None,
+        help="フロスト強さ倍率 (0.0～2.0) を起動中のみ一時的に上書きする",
+    )
+    parser.add_argument(
+        "--frost-spread",
+        type=float,
+        default=None,
+        help="フロスト広がり倍率 (0.25～2.0) を起動中のみ一時的に上書きする",
+    )
     args = parser.parse_args(argv)
     if args.port is not None:
         try:
             validate_port(args.port, "--port")
+        except ValueError as error:
+            parser.error(str(error))
+    if args.frost_strength is not None:
+        try:
+            args.frost_strength = validate_frost_strength(args.frost_strength)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.frost_spread is not None:
+        try:
+            args.frost_spread = validate_frost_spread(args.frost_spread)
         except ValueError as error:
             parser.error(str(error))
     return args
@@ -344,7 +416,6 @@ def main(argv: list[str] | None = None) -> None:
         config_path = args.config.resolve()
         load_result = load_config_with_fallback(config_path)
         cfg = load_result.config
-
         fullscreen = False if args.windowed else cfg.fullscreen
         application = DisplightDJ1220App(
             config_path=config_path,
@@ -353,6 +424,8 @@ def main(argv: list[str] | None = None) -> None:
             config_warning=load_result.warning,
             web_write_locked=load_result.web_write_locked,
             http_port_override=args.port,
+            frost_strength_override=args.frost_strength,
+            frost_spread_override=args.frost_spread,
         )
     except RuntimeError as error:
         print(f"[Displight DJ1220] エラー: {error}", file=sys.stderr, flush=True)

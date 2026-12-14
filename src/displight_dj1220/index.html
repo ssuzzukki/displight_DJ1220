@@ -152,6 +152,27 @@
       border-color: var(--accent);
     }
 
+    .range-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 38px;
+    }
+
+    input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent-hover);
+      cursor: pointer;
+    }
+
+    .range-value {
+      min-width: 52px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg);
+      font-size: 0.92rem;
+    }
+
     button {
       padding: 10px 16px;
       border: 1px solid transparent;
@@ -329,6 +350,20 @@
               <option value="high">high（高精細）</option>
             </select>
           </label>
+          <label>
+            フロスト強さ (0.00 ～ 2.00)
+            <div class="range-row">
+              <input id="input-frost-strength" type="range" min="0" max="2" step="0.01" value="1">
+              <span id="frost-strength-val" class="range-value">1.00</span>
+            </div>
+          </label>
+          <label>
+            フロスト広がり (0.25 ～ 2.00)
+            <div class="range-row">
+              <input id="input-frost-spread" type="range" min="0.25" max="2" step="0.01" value="1">
+              <span id="frost-spread-val" class="range-value">1.00</span>
+            </div>
+          </label>
           <div>
             <button id="save-btn" type="submit">保存して反映</button>
           </div>
@@ -382,6 +417,10 @@
     const inputUniverse = document.getElementById("input-universe");
     const inputAddress = document.getElementById("input-address");
     const inputGlow = document.getElementById("input-glow");
+    const inputFrostStrength = document.getElementById("input-frost-strength");
+    const frostStrengthVal = document.getElementById("frost-strength-val");
+    const inputFrostSpread = document.getElementById("input-frost-spread");
+    const frostSpreadVal = document.getElementById("frost-spread-val");
     const rangePreview = document.getElementById("range-preview");
     const fixedInfo = document.getElementById("fixed-info");
     const configForm = document.getElementById("config-form");
@@ -402,7 +441,17 @@
     const followBtn = document.getElementById("follow-btn");
     const dmxTable = document.getElementById("dmx-table");
 
-    let currentConfig = { universe: 0, start_address: 1, glow_quality: "low" };
+    let currentConfig = {
+      universe: 0,
+      start_address: 1,
+      glow_quality: "low",
+      frost_strength: 1.0,
+      frost_spread: 1.0,
+    };
+    let cliOverrides = { frost_strength: null, frost_spread: null };
+    let fixedMetadata = null;
+    let frostStrengthDirty = false;
+    let frostSpreadDirty = false;
     let followPatchedUniverse = true;
     let configLoaded = false;
     let polling = false;
@@ -458,11 +507,50 @@
       configMsg.className = kind ? `message ${kind}` : "message";
     }
 
+    function formatFrost(val) {
+      const num = Number(val);
+      if (!Number.isFinite(num)) return "1.00";
+      if (Math.abs(num * 100 - Math.round(num * 100)) > 1e-6) {
+        return String(Number(num.toFixed(3)));
+      }
+      return num.toFixed(2);
+    }
+
+    function updateFrostLabels(fromSlider = false) {
+      const strengthDisplay = fromSlider
+        ? inputFrostStrength.value
+        : (cliOverrides.frost_strength ?? currentConfig.frost_strength);
+      const spreadDisplay = fromSlider
+        ? inputFrostSpread.value
+        : (cliOverrides.frost_spread ?? currentConfig.frost_spread);
+      frostStrengthVal.textContent = formatFrost(strengthDisplay);
+      frostSpreadVal.textContent = formatFrost(spreadDisplay);
+    }
+
+    function renderFixedInfo() {
+      if (!fixedMetadata) return;
+      const authLabel = fixedMetadata.password_enabled ? "認証あり" : "認証なし";
+      const overrideParts = [];
+      if (cliOverrides.frost_strength !== null && cliOverrides.frost_strength !== undefined) {
+        overrideParts.push(`--frost-strength=${formatFrost(cliOverrides.frost_strength)}`);
+      }
+      if (cliOverrides.frost_spread !== null && cliOverrides.frost_spread !== undefined) {
+        overrideParts.push(`--frost-spread=${formatFrost(cliOverrides.frost_spread)}`);
+      }
+      const overrideNote = overrideParts.length > 0
+        ? ` / CLI 一時上書き中: ${overrideParts.join(", ")}`
+        : "";
+      fixedInfo.textContent =
+        `起動時固定: Art-Net UDP ${fixedMetadata.artnet_port} / Web ${fixedMetadata.http_host}:${fixedMetadata.http_port} (${authLabel})${overrideNote}`;
+    }
+
     function syncFormDisabled() {
       const disabled = writeLocked || saving;
       inputUniverse.disabled = disabled;
       inputAddress.disabled = disabled;
       inputGlow.disabled = disabled;
+      inputFrostStrength.disabled = disabled || (cliOverrides.frost_strength !== null && cliOverrides.frost_strength !== undefined);
+      inputFrostSpread.disabled = disabled || (cliOverrides.frost_spread !== null && cliOverrides.frost_spread !== undefined);
       saveBtn.disabled = disabled;
     }
 
@@ -487,19 +575,26 @@
           universe: data.universe,
           start_address: data.start_address,
           glow_quality: data.glow_quality || "low",
+          frost_strength: data.frost_strength ?? 1.0,
+          frost_spread: data.frost_spread ?? 1.0,
         };
+        cliOverrides = data.cli_overrides || { frost_strength: null, frost_spread: null };
         inputUniverse.value = String(data.universe);
         inputAddress.value = String(data.start_address);
         inputGlow.value = currentConfig.glow_quality;
+        inputFrostStrength.value = String(cliOverrides.frost_strength ?? currentConfig.frost_strength);
+        inputFrostSpread.value = String(cliOverrides.frost_spread ?? currentConfig.frost_spread);
+        frostStrengthDirty = false;
+        frostSpreadDirty = false;
+        updateFrostLabels(false);
         if (followPatchedUniverse) {
           monitorUniverse.value = String(data.universe);
         }
         updateRangePreview();
         updateWarningBanner(data.config_warning, data.web_write_locked);
         if (data.fixed) {
-          const authLabel = data.fixed.password_enabled ? "認証あり" : "認証なし";
-          fixedInfo.textContent =
-            `起動時固定: Art-Net UDP ${data.fixed.artnet_port} / Web ${data.fixed.http_host}:${data.fixed.http_port} (${authLabel})`;
+          fixedMetadata = data.fixed;
+          renderFixedInfo();
         }
         configLoaded = true;
       } catch (_err) {
@@ -526,12 +621,16 @@
           universe: data.config.universe,
           start_address: data.config.start_address,
           glow_quality: data.config.glow_quality || "low",
+          frost_strength: data.config.frost_strength ?? 1.0,
+          frost_spread: data.config.frost_spread ?? 1.0,
         };
+        cliOverrides = data.cli_overrides || { frost_strength: null, frost_spread: null };
         if (followPatchedUniverse) {
           monitorUniverse.value = String(currentConfig.universe);
         }
 
         updateWarningBanner(data.config_warning, data.web_write_locked);
+        renderFixedInfo();
 
         patchBadge.textContent =
           `U${currentConfig.universe} / CH ${pad3(currentConfig.start_address)}-${pad3(data.config.end_address)} (${currentConfig.glow_quality})`;
@@ -598,6 +697,14 @@
     }
 
     inputAddress.addEventListener("input", updateRangePreview);
+    inputFrostStrength.addEventListener("input", () => {
+      frostStrengthDirty = true;
+      updateFrostLabels(true);
+    });
+    inputFrostSpread.addEventListener("input", () => {
+      frostSpreadDirty = true;
+      updateFrostLabels(true);
+    });
 
     monitorUniverse.addEventListener("input", () => {
       followPatchedUniverse = false;
@@ -615,6 +722,12 @@
       const universe = Number.parseInt(inputUniverse.value, 10);
       const startAddress = Number.parseInt(inputAddress.value, 10);
       const glowQuality = inputGlow.value;
+      const frostStrength = frostStrengthDirty
+        ? Number.parseFloat(inputFrostStrength.value)
+        : currentConfig.frost_strength;
+      const frostSpread = frostSpreadDirty
+        ? Number.parseFloat(inputFrostSpread.value)
+        : currentConfig.frost_spread;
 
       saving = true;
       syncFormDisabled();
@@ -627,6 +740,8 @@
             universe,
             start_address: startAddress,
             glow_quality: glowQuality,
+            frost_strength: frostStrength,
+            frost_spread: frostSpread,
           }),
         });
         let body = {};
@@ -643,12 +758,20 @@
           universe: body.universe,
           start_address: body.start_address,
           glow_quality: body.glow_quality,
+          frost_strength: body.frost_strength,
+          frost_spread: body.frost_spread,
         };
+        cliOverrides = body.cli_overrides || { frost_strength: null, frost_spread: null };
+        frostStrengthDirty = false;
+        frostSpreadDirty = false;
+        inputFrostStrength.value = String(cliOverrides.frost_strength ?? currentConfig.frost_strength);
+        inputFrostSpread.value = String(cliOverrides.frost_spread ?? currentConfig.frost_spread);
+        updateFrostLabels(false);
         if (followPatchedUniverse) {
           monitorUniverse.value = String(body.universe);
         }
         showMessage(
-          `保存して反映しました (U${body.universe} / CH ${pad3(body.start_address)}-${pad3(body.start_address + CHANNEL_COUNT - 1)} / グロー:${body.glow_quality})`,
+          `保存して反映しました (U${body.universe} / CH ${pad3(body.start_address)}-${pad3(body.start_address + CHANNEL_COUNT - 1)} / グロー:${body.glow_quality} / 強さ:${formatFrost(body.frost_strength)} / 広がり:${formatFrost(body.frost_spread)})`,
           "ok"
         );
         await pollState();
