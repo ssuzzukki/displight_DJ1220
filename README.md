@@ -68,7 +68,7 @@ uv run displight-dj1220 --windowed
 | `web_password` | `""` | ファイル編集＋再起動 | 空なら認証なし。文字列を指定すると HTTP Basic 認証（平文 HTTP） |
 | `fullscreen` | `true` | ファイル編集＋再起動 | 起動時フルスクリーン（`--windowed` で一時無効化） |
 
-## 実行ファイルの出力（Windows `.exe` / Raspberry Pi 向け）
+## 実行ファイルの出力（Windows `.exe` / Linux / Raspberry Pi 向け）
 
 用途に合わせて単一実行ファイルを作成できます（出力先はいずれも `dist/`）。
 
@@ -96,13 +96,35 @@ chmod +x displight-dj1220.pyz
 ./displight-dj1220.pyz
 ```
 
-### 3. Raspberry Pi 向け単一ネイティブバイナリ（Pi 実機で PyInstaller ビルド）
+### 3. Linux / Raspberry Pi 向け単一ネイティブバイナリ（PyInstaller）
 
-OS・CPU が異なるため Windows から Pi 用の ELF バイナリは生成できませんが、Raspberry Pi 実機上で実行すると Python 本体不要の単一バイナリ `dist/displight-dj1220` を作成できます（要 `python3-tk`）。
+OS・CPU アーキテクチャが異なるため Windows から Linux 用バイナリは生成できませんが、Linux PC（x86_64）や Raspberry Pi 実機上でビルドすると `dist/displight-dj1220`（ELF 単一実行ファイル）を作成できます。
+
+事前に Python 3.11 以上と Tkinter を用意してください（Debian / Ubuntu / Raspberry Pi OS の場合）：
+
+```bash
+sudo apt update && sudo apt install -y python3-tk
+```
+
+**方法 A：同梱スクリプトを使う場合（`uv` / システム PyInstaller / 一時 venv を自動利用）**
 
 ```bash
 bash scripts/build_pi.sh
-./dist/displight-dj1220
+./dist/displight-dj1220 --windowed
+```
+
+**方法 B：`uv` や `PyInstaller` を直接実行する場合**
+
+```bash
+# uv を使う場合
+uv run --with "pyinstaller>=6.0" pyinstaller --clean --noconfirm displight-dj1220.spec
+./dist/displight-dj1220 --windowed
+
+# venv + pip でビルドする場合
+python3 -m venv .venv
+.venv/bin/pip install "pyinstaller>=6.0"
+.venv/bin/pyinstaller --clean --noconfirm displight-dj1220.spec
+./dist/displight-dj1220 --windowed
 ```
 
 ## ディレクトリ構成
