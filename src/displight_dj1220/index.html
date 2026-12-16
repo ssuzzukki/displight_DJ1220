@@ -165,11 +165,12 @@
       cursor: pointer;
     }
 
-    .range-value {
-      min-width: 52px;
+    .range-row input[type="number"].range-number {
+      width: 82px;
+      flex: 0 0 auto;
+      padding: 6px 8px;
       text-align: right;
       font-variant-numeric: tabular-nums;
-      color: var(--fg);
       font-size: 0.92rem;
     }
 
@@ -346,22 +347,22 @@
             散乱光 (グロー) 負荷
             <select id="input-glow">
               <option value="off">off（最軽量・グローなし）</option>
-              <option value="low">low（軽量・Pi向け既定）</option>
-              <option value="high">high（高精細）</option>
+              <option value="low">low（軽量・高速）</option>
+              <option value="high">high（高精細・既定）</option>
             </select>
           </label>
           <label>
             フロスト強さ (0.00 ～ 2.00)
             <div class="range-row">
-              <input id="input-frost-strength" type="range" min="0" max="2" step="0.01" value="1">
-              <span id="frost-strength-val" class="range-value">1.00</span>
+              <input id="input-frost-strength" type="range" min="0" max="2" step="0.01" value="0.45" aria-label="フロスト強さスライダー">
+              <input id="input-frost-strength-num" class="range-number" type="number" min="0" max="2" step="0.001" value="0.45" required aria-label="フロスト強さ数値">
             </div>
           </label>
           <label>
             フロスト広がり (0.25 ～ 2.00)
             <div class="range-row">
-              <input id="input-frost-spread" type="range" min="0.25" max="2" step="0.01" value="1">
-              <span id="frost-spread-val" class="range-value">1.00</span>
+              <input id="input-frost-spread" type="range" min="0.25" max="2" step="0.01" value="0.45" aria-label="フロスト広がりスライダー">
+              <input id="input-frost-spread-num" class="range-number" type="number" min="0.25" max="2" step="0.001" value="0.45" required aria-label="フロスト広がり数値">
             </div>
           </label>
           <div>
@@ -418,9 +419,9 @@
     const inputAddress = document.getElementById("input-address");
     const inputGlow = document.getElementById("input-glow");
     const inputFrostStrength = document.getElementById("input-frost-strength");
-    const frostStrengthVal = document.getElementById("frost-strength-val");
+    const inputFrostStrengthNum = document.getElementById("input-frost-strength-num");
     const inputFrostSpread = document.getElementById("input-frost-spread");
-    const frostSpreadVal = document.getElementById("frost-spread-val");
+    const inputFrostSpreadNum = document.getElementById("input-frost-spread-num");
     const rangePreview = document.getElementById("range-preview");
     const fixedInfo = document.getElementById("fixed-info");
     const configForm = document.getElementById("config-form");
@@ -444,9 +445,9 @@
     let currentConfig = {
       universe: 0,
       start_address: 1,
-      glow_quality: "low",
-      frost_strength: 1.0,
-      frost_spread: 1.0,
+      glow_quality: "high",
+      frost_strength: 0.45,
+      frost_spread: 0.45,
     };
     let cliOverrides = { frost_strength: null, frost_spread: null };
     let fixedMetadata = null;
@@ -509,22 +510,20 @@
 
     function formatFrost(val) {
       const num = Number(val);
-      if (!Number.isFinite(num)) return "1.00";
+      if (!Number.isFinite(num)) return "0.45";
       if (Math.abs(num * 100 - Math.round(num * 100)) > 1e-6) {
         return String(Number(num.toFixed(3)));
       }
       return num.toFixed(2);
     }
 
-    function updateFrostLabels(fromSlider = false) {
-      const strengthDisplay = fromSlider
-        ? inputFrostStrength.value
-        : (cliOverrides.frost_strength ?? currentConfig.frost_strength);
-      const spreadDisplay = fromSlider
-        ? inputFrostSpread.value
-        : (cliOverrides.frost_spread ?? currentConfig.frost_spread);
-      frostStrengthVal.textContent = formatFrost(strengthDisplay);
-      frostSpreadVal.textContent = formatFrost(spreadDisplay);
+    function syncFrostInputs() {
+      const strengthVal = cliOverrides.frost_strength ?? currentConfig.frost_strength;
+      const spreadVal = cliOverrides.frost_spread ?? currentConfig.frost_spread;
+      inputFrostStrength.value = String(strengthVal);
+      inputFrostStrengthNum.value = formatFrost(strengthVal);
+      inputFrostSpread.value = String(spreadVal);
+      inputFrostSpreadNum.value = formatFrost(spreadVal);
     }
 
     function renderFixedInfo() {
@@ -546,11 +545,15 @@
 
     function syncFormDisabled() {
       const disabled = writeLocked || saving;
+      const strengthDisabled = disabled || (cliOverrides.frost_strength !== null && cliOverrides.frost_strength !== undefined);
+      const spreadDisabled = disabled || (cliOverrides.frost_spread !== null && cliOverrides.frost_spread !== undefined);
       inputUniverse.disabled = disabled;
       inputAddress.disabled = disabled;
       inputGlow.disabled = disabled;
-      inputFrostStrength.disabled = disabled || (cliOverrides.frost_strength !== null && cliOverrides.frost_strength !== undefined);
-      inputFrostSpread.disabled = disabled || (cliOverrides.frost_spread !== null && cliOverrides.frost_spread !== undefined);
+      inputFrostStrength.disabled = strengthDisabled;
+      inputFrostStrengthNum.disabled = strengthDisabled;
+      inputFrostSpread.disabled = spreadDisabled;
+      inputFrostSpreadNum.disabled = spreadDisabled;
       saveBtn.disabled = disabled;
     }
 
@@ -574,19 +577,17 @@
         currentConfig = {
           universe: data.universe,
           start_address: data.start_address,
-          glow_quality: data.glow_quality || "low",
-          frost_strength: data.frost_strength ?? 1.0,
-          frost_spread: data.frost_spread ?? 1.0,
+          glow_quality: data.glow_quality || "high",
+          frost_strength: data.frost_strength ?? 0.45,
+          frost_spread: data.frost_spread ?? 0.45,
         };
         cliOverrides = data.cli_overrides || { frost_strength: null, frost_spread: null };
         inputUniverse.value = String(data.universe);
         inputAddress.value = String(data.start_address);
         inputGlow.value = currentConfig.glow_quality;
-        inputFrostStrength.value = String(cliOverrides.frost_strength ?? currentConfig.frost_strength);
-        inputFrostSpread.value = String(cliOverrides.frost_spread ?? currentConfig.frost_spread);
         frostStrengthDirty = false;
         frostSpreadDirty = false;
-        updateFrostLabels(false);
+        syncFrostInputs();
         if (followPatchedUniverse) {
           monitorUniverse.value = String(data.universe);
         }
@@ -620,9 +621,9 @@
         currentConfig = {
           universe: data.config.universe,
           start_address: data.config.start_address,
-          glow_quality: data.config.glow_quality || "low",
-          frost_strength: data.config.frost_strength ?? 1.0,
-          frost_spread: data.config.frost_spread ?? 1.0,
+          glow_quality: data.config.glow_quality || "high",
+          frost_strength: data.config.frost_strength ?? 0.45,
+          frost_spread: data.config.frost_spread ?? 0.45,
         };
         cliOverrides = data.cli_overrides || { frost_strength: null, frost_spread: null };
         if (followPatchedUniverse) {
@@ -696,14 +697,33 @@
       }
     }
 
+    function bindFrostControl(rangeEl, numEl, min, max, markDirty) {
+      rangeEl.addEventListener("input", () => {
+        markDirty();
+        numEl.value = formatFrost(rangeEl.value);
+      });
+      numEl.addEventListener("input", () => {
+        markDirty();
+        const parsed = Number.parseFloat(numEl.value);
+        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          rangeEl.value = String(parsed);
+        }
+      });
+      numEl.addEventListener("change", () => {
+        const parsed = Number.parseFloat(numEl.value);
+        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          rangeEl.value = String(parsed);
+          numEl.value = formatFrost(parsed);
+        }
+      });
+    }
+
     inputAddress.addEventListener("input", updateRangePreview);
-    inputFrostStrength.addEventListener("input", () => {
+    bindFrostControl(inputFrostStrength, inputFrostStrengthNum, 0, 2, () => {
       frostStrengthDirty = true;
-      updateFrostLabels(true);
     });
-    inputFrostSpread.addEventListener("input", () => {
+    bindFrostControl(inputFrostSpread, inputFrostSpreadNum, 0.25, 2, () => {
       frostSpreadDirty = true;
-      updateFrostLabels(true);
     });
 
     monitorUniverse.addEventListener("input", () => {
@@ -723,10 +743,10 @@
       const startAddress = Number.parseInt(inputAddress.value, 10);
       const glowQuality = inputGlow.value;
       const frostStrength = frostStrengthDirty
-        ? Number.parseFloat(inputFrostStrength.value)
+        ? Number.parseFloat(inputFrostStrengthNum.value)
         : currentConfig.frost_strength;
       const frostSpread = frostSpreadDirty
-        ? Number.parseFloat(inputFrostSpread.value)
+        ? Number.parseFloat(inputFrostSpreadNum.value)
         : currentConfig.frost_spread;
 
       saving = true;
@@ -764,9 +784,7 @@
         cliOverrides = body.cli_overrides || { frost_strength: null, frost_spread: null };
         frostStrengthDirty = false;
         frostSpreadDirty = false;
-        inputFrostStrength.value = String(cliOverrides.frost_strength ?? currentConfig.frost_strength);
-        inputFrostSpread.value = String(cliOverrides.frost_spread ?? currentConfig.frost_spread);
-        updateFrostLabels(false);
+        syncFrostInputs();
         if (followPatchedUniverse) {
           monitorUniverse.value = String(body.universe);
         }

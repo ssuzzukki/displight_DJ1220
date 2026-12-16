@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hmac
+import importlib.resources
 import json
 import socket
 import threading
@@ -26,7 +27,18 @@ from .config import (
 )
 
 MAX_JSON_BODY_BYTES = 16 * 1024
-INDEX_HTML_BYTES = Path(__file__).with_name("index.html").read_bytes()
+
+
+def _load_index_html_bytes() -> bytes:
+    """Web UI の index.html を読み込む（ソース・zipapp・PyInstaller 対応）。"""
+    local_path = Path(__file__).with_name("index.html")
+    if local_path.is_file():
+        return local_path.read_bytes()
+    package = __package__ or "displight_dj1220"
+    return importlib.resources.files(package).joinpath("index.html").read_bytes()
+
+
+INDEX_HTML_BYTES = _load_index_html_bytes()
 
 
 class DisplightHost(Protocol):

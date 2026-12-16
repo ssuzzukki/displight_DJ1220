@@ -1,9 +1,9 @@
 {
   "universe": 0,
   "start_address": 1,
-  "glow_quality": "low",
-  "frost_strength": 1.0,
-  "frost_spread": 1.0,
+  "glow_quality": "high",
+  "frost_strength": 0.45,
+  "frost_spread": 0.45,
   "artnet_port": 6454,
   "http_host": "0.0.0.0",
   "http_port": 8080,

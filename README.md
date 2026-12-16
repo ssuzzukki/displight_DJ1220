@@ -59,24 +59,65 @@ uv run displight-dj1220 --windowed
 | --- | --- | --- | --- |
 | `universe` | `0` | Web UI / ファイル | 受信する Art-Net Universe（**0 始まり**: `0`〜`32767`） |
 | `start_address` | `1` | Web UI / ファイル | 開始アドレス（`1`〜`487`、26ch 使用） |
-| `glow_quality` | `"low"` | Web UI / ファイル | 散乱光負荷（`"off"` / `"low"` / `"high"`） |
-| `frost_strength` | `1.0` | Web UI / ファイル | フロスト強さ倍率（`0.0`〜`2.0`、`0.0` でグロー非表示） |
-| `frost_spread` | `1.0` | Web UI / ファイル | フロスト広がり倍率（`0.25`〜`2.0`） |
+| `glow_quality` | `"high"` | Web UI / ファイル | 散乱光負荷（`"off"` / `"low"` / `"high"`） |
+| `frost_strength` | `0.45` | Web UI / ファイル | フロスト強さ倍率（`0.0`〜`2.0`、`0.0` でグロー非表示） |
+| `frost_spread` | `0.45` | Web UI / ファイル | フロスト広がり倍率（`0.25`〜`2.0`） |
 | `artnet_port` | `6454` | ファイル編集＋再起動 | Art-Net UDP 待ち受けポート |
 | `http_host` | `"0.0.0.0"` | ファイル編集＋再起動 | Web 設定画面の待ち受け IP |
 | `http_port` | `8080` | ファイル編集＋再起動 | Web 設定画面の待ち受けポート |
 | `web_password` | `""` | ファイル編集＋再起動 | 空なら認証なし。文字列を指定すると HTTP Basic 認証（平文 HTTP） |
 | `fullscreen` | `true` | ファイル編集＋再起動 | 起動時フルスクリーン（`--windowed` で一時無効化） |
 
+## 実行ファイルの出力（Windows `.exe` / Raspberry Pi 向け）
+
+用途に合わせて単一実行ファイルを作成できます（出力先はいずれも `dist/`）。
+
+### 1. Windows 向け単一 `.exe`（PyInstaller）
+
+Windows 上で `uv` を使って `displight-dj1220.spec` から単一実行ファイル `dist/displight-dj1220.exe` を作成できます（`uv` を使わない場合は `python -m pip install "pyinstaller>=6.0"` のあと `python -m PyInstaller --clean --noconfirm displight-dj1220.spec` を実行してください）。
+
+```powershell
+uv run --with "pyinstaller>=6.0" pyinstaller --clean --noconfirm displight-dj1220.spec
+.\dist\displight-dj1220.exe --windowed
+```
+
+### 2. 単一 `.pyz` 実行ファイル（Windows / Linux どこからでも作成可）
+
+Windows PC 上からも標準ライブラリだけで 1 ファイル形式の `dist/displight-dj1220.pyz` を作成できます。Raspberry Pi 側に `python3`（3.11 以上）と `python3-tk` が入っていれば、ファイルをコピーするだけで起動できます。
+
+```bash
+python scripts/build_pyz.py
+```
+
+Raspberry Pi 側での起動例：
+
+```bash
+chmod +x displight-dj1220.pyz
+./displight-dj1220.pyz
+```
+
+### 3. Raspberry Pi 向け単一ネイティブバイナリ（Pi 実機で PyInstaller ビルド）
+
+OS・CPU が異なるため Windows から Pi 用の ELF バイナリは生成できませんが、Raspberry Pi 実機上で実行すると Python 本体不要の単一バイナリ `dist/displight-dj1220` を作成できます（要 `python3-tk`）。
+
+```bash
+bash scripts/build_pi.sh
+./dist/displight-dj1220
+```
+
 ## ディレクトリ構成
 
 ```text
 displight_DJ1220/
 ├─ config.example.json
+├─ displight-dj1220.spec
 ├─ pyproject.toml
 ├─ README.md
 ├─ docs/
 │  └─ usage.md
+├─ scripts/
+│  ├─ build_pi.sh
+│  └─ build_pyz.py
 ├─ src/
 │  └─ displight_dj1220/
 │     ├─ __init__.py

@@ -54,6 +54,42 @@ sudo raspi-config
 
 X11 環境でさらに確実に抑止したい場合は、自動起動スクリプト側で `xset s off -dpms` や `xset s noblank` を併用することもできます。
 
+### 2.3 単一実行ファイルとして出力・配置する（任意）
+
+ソース一式ではなく 1 ファイルの実行形式で持ち歩きたい場合は、次のいずれかを作成できます。
+
+- **単一 Windows `.exe`（Windows PC 上でビルド）**：
+  リポジトリ直下の `displight-dj1220.spec` を使って `dist/displight-dj1220.exe` を生成できます。
+
+  ```powershell
+  uv run --with "pyinstaller>=6.0" pyinstaller --clean --noconfirm displight-dj1220.spec
+  .\dist\displight-dj1220.exe --windowed
+  ```
+
+- **単一ネイティブバイナリ（Pi 実機でビルド、Python 環境不要で起動可能）**：
+  Raspberry Pi 上でリポジトリ内から実行します（事前に `python3-tk` が必要です）。
+
+  ```bash
+  cd ~/displight_DJ1220
+  bash scripts/build_pi.sh
+  # dist/displight-dj1220 が生成されます
+  ./dist/displight-dj1220 --windowed
+  ```
+
+- **単一 `.pyz` ファイル（Windows PC からも作成可能）**：
+  手元の Windows PC または Linux で生成し、できた `dist/displight-dj1220.pyz` を Raspberry Pi にコピーして使います（Pi 側には `python3` 3.11 以上と `python3-tk` が必要です）。
+
+  ```bash
+  python scripts/build_pyz.py
+  ```
+
+  Raspberry Pi にコピーしたあとは実行権限を付けて起動します（設定ファイルはカレントディレクトリの `config.json` または `--config` で指定したパスが使われます）：
+
+  ```bash
+  chmod +x ~/displight-dj1220.pyz
+  ~/displight-dj1220.pyz --config "$HOME/displight_DJ1220/config.json"
+  ```
+
 ---
 
 ## 3. はじめての起動
@@ -68,7 +104,7 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 起動するとコンソールに次のようなログが出ます。
 
 ```text
-[Displight DJ1220] RGB OCT (26ch) 起動: Universe=0, StartAddress=1, Glow=low, Frost=1.00/1.00, Art-Net UDP=6454
+[Displight DJ1220] RGB OCT (26ch) 起動: Universe=0, StartAddress=1, Glow=high, Frost=0.45/0.45, Art-Net UDP=6454
 [Displight DJ1220] Web設定画面: http://192.168.1.50:8080/
 [Displight DJ1220] Web設定画面: http://raspberrypi.local:8080/
 [Displight DJ1220] Web設定画面: http://127.0.0.1:8080/
@@ -103,9 +139,9 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 {
   "universe": 0,
   "start_address": 1,
-  "glow_quality": "low",
-  "frost_strength": 1.0,
-  "frost_spread": 1.0,
+  "glow_quality": "high",
+  "frost_strength": 0.45,
+  "frost_spread": 0.45,
   "artnet_port": 6454,
   "http_host": "0.0.0.0",
   "http_port": 8080,
@@ -139,8 +175,8 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 - **Universe (`0`〜`32767`)**: 受信する Art-Net Universe（0 始まり）。
 - **Start address (`1`〜`487`)**: `RGB OCT` の開始チャンネル。入力すると下に `使用範囲: CH 001 ～ 026 (26ch)` が表示されます。
 - **散乱光 (グロー) 負荷**: `off` / `low` / `high` から選択できます。
-- **フロスト強さ (`0.00`〜`2.00`)**: 散乱光の濃さ（明るさ倍率、既定 `1.00`）をスライダーで調整できます（`0.00` にするとグロー計算もスキップします）。
-- **フロスト広がり (`0.25`〜`2.00`)**: 散乱光のぼけ幅倍率（既定 `1.00`）をスライダーで調整できます。
+- **フロスト強さ (`0.00`〜`2.00`)**: 散乱光の濃さ（明るさ倍率、既定 `0.45`）をスライダーまたは数値入力で調整できます（`0.00` にするとグロー計算もスキップします）。
+- **フロスト広がり (`0.25`〜`2.00`)**: 散乱光のぼけ幅倍率（既定 `0.45`）をスライダーまたは数値入力で調整できます。
 - **保存して反映**: 押した瞬間にエラーがなければ `config.json` へ安全に保存され、映像を止めずに即時反映されます。
 
 > `artnet_port`、`http_host`、`http_port`、`web_password`、`fullscreen` はブラウザから誤って変更して接続不能になるのを防ぐため、Web 画面からは変更できません。変更したい場合は `config.json` を直接編集してアプリを再起動してください。
@@ -199,9 +235,9 @@ PYTHONPATH=src python3 -m displight_dj1220 --windowed
 
 | 設定値 | 内容 | 目安 |
 | --- | --- | --- |
-| `low`（既定） | 最大 6,000px、最小ズーム 3、最大 20Hz 更新 | 見た目と負荷のバランスが良い Pi 向け既定値 |
+| `high`（既定） | 最大 16,000px、最小ズーム 2、最大 30Hz 更新 | 高精細な散乱光（既定値） |
+| `low` | 最大 6,000px、最小ズーム 3、最大 20Hz 更新 | 見た目と負荷のバランスを取った軽量設定（Pi で負荷が高い場合向け） |
 | `off` | グロー計算を完全に停止（8 セグメント角丸正方形のみ描画） | 最も軽量。Pi でストロボ 20Hz や滑らかなフェードを最優先したい場合 |
-| `high` | 最大 16,000px、最小ズーム 2、最大 30Hz 更新 | 高精細な散乱光（PC や十分な余裕がある環境向け） |
 
 実機でストロボを速く点滅させたりフェードを動かしながら、Web 設定画面から `glow_quality` や「フロスト強さ（`frost_strength`）」「フロスト広がり（`frost_spread`）」を切り替えて、見た目と負荷のバランスを調整してください。起動時だけ一時的に試したい場合は `--frost-strength 0.6 --frost-spread 0.8` のように CLI オプションでも指定できます。
 

@@ -112,9 +112,9 @@ class ConfigTests(unittest.TestCase):
             self.assertTrue(cfg_path.exists())
             self.assertEqual(cfg.universe, 0)
             self.assertEqual(cfg.start_address, 1)
-            self.assertEqual(cfg.glow_quality, "low")
-            self.assertEqual(cfg.frost_strength, 1.0)
-            self.assertEqual(cfg.frost_spread, 1.0)
+            self.assertEqual(cfg.glow_quality, "high")
+            self.assertEqual(cfg.frost_strength, 0.45)
+            self.assertEqual(cfg.frost_spread, 0.45)
 
             updated = cfg.with_runtime_settings(3, 100, "off", 0.5, 1.5)
             save_config(cfg_path, updated)
@@ -682,6 +682,8 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     html = resp.read().decode("utf-8")
                     self.assertIn("Displight DJ1220", html)
+                    self.assertIn("input-frost-strength-num", html)
+                    self.assertIn("input-frost-spread-num", html)
 
                 with urlopen(f"{base_url}/api/config") as resp:
                     self.assertEqual(resp.status, 200)
@@ -689,8 +691,8 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual(body["universe"], 0)
                     self.assertEqual(body["start_address"], 1)
                     self.assertEqual(body["glow_quality"], "low")
-                    self.assertEqual(body["frost_strength"], 1.0)
-                    self.assertEqual(body["frost_spread"], 1.0)
+                    self.assertEqual(body["frost_strength"], 0.45)
+                    self.assertEqual(body["frost_spread"], 0.45)
                     self.assertEqual(body["config_warning"], "テスト警告")
                     self.assertEqual(body["channel_count"], 26)
                     self.assertEqual(body["fixed"]["http_port"], server.server_port)
@@ -890,8 +892,87 @@ class CliModuleTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 2)
             self.assertNotIn("Traceback", proc.stderr)
 
+    def test_build_pyz_and_packaging_files(self) -> None:
+        import importlib.util
+
+        repo_root = Path(__file__).resolve().parents[1]
+        build_pyz_script = repo_root / "scripts" / "build_pyz.py"
+        spec_file = repo_root / "displight-dj1220.spec"
+        build_pi_script = repo_root / "scripts" / "build_pi.sh"
+
+        self.assertTrue(build_pyz_script.is_file())
+        self.assertTrue(spec_file.is_file())
+        self.assertTrue(build_pi_script.is_file())
+        self.assertNotIn(b"\r", build_pi_script.read_bytes())
+
+        spec = importlib.util.spec_from_file_location("build_pyz", build_pyz_script)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pyz_path = Path(tmp) / "displight-dj1220.pyz"
+            built = module.build_pyz(pyz_path)
+            self.assertEqual(built, pyz_path)
+            self.assertTrue(pyz_path.is_file())
+
+            clean_env = os.environ.copy()
+            clean_env.pop("PYTHONPATH", None)
+
+            help_proc = subprocess.run(
+                [sys.executable, str(pyz_path), "--help"],
+                capture_output=True,
+                text=True,
+                env=clean_env,
+                check=False,
+            )
+            self.assertEqual(help_proc.returncode, 0, msg=help_proc.stderr)
+            self.assertIn("displight-dj1220", help_proc.stdout)
+
+            html_env = clean_env.copy()
+            html_env["PYTHONPATH"] = str(pyz_path)
+            html_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import displight_dj1220.web as w; "
+                        "assert b'Displight DJ1220' in w.INDEX_HTML_BYTES"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+                env=html_env,
+                check=False,
+            )
+            self.assertEqual(html_proc.returncode, 0, msg=html_proc.stderr)
+
 
 class AppOverrideTests(unittest.TestCase):
+    class _DummyArtNetReceiver:
+        def __init__(
+            self,
+            _dmx_state: Any,
+            port: int = 6454,
+            bind_ip: str = "0.0.0.0",
+        ) -> None:
+            self.port = port
+            self.bind_ip = bind_ip
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def status(self) -> dict[str, Any]:
+            return {
+                "running": False,
+                "port": self.port,
+                "bind_ip": self.bind_ip,
+                "error": None,
+            }
+
     def test_cli_frost_override_not_saved_to_config_json(self) -> None:
         import threading
         from unittest.mock import patch
@@ -927,7 +1008,10 @@ class AppOverrideTests(unittest.TestCase):
             )
             save_config(cfg_path, cfg)
 
-            with patch("displight_dj1220.app._import_tkinter", return_value=_DummyTkModule):
+            with (
+                patch("displight_dj1220.app._import_tkinter", return_value=_DummyTkModule),
+                patch("displight_dj1220.app.ArtNetReceiver", self._DummyArtNetReceiver),
+            ):
                 app = DisplightDJ1220App(
                     config_path=cfg_path,
                     config=cfg,
@@ -1021,7 +1105,10 @@ class AppOverrideTests(unittest.TestCase):
             )
             save_config(cfg_path, cfg)
 
-            with patch("displight_dj1220.app._import_tkinter", return_value=_DummyTkModule):
+            with (
+                patch("displight_dj1220.app._import_tkinter", return_value=_DummyTkModule),
+                patch("displight_dj1220.app.ArtNetReceiver", self._DummyArtNetReceiver),
+            ):
                 app = DisplightDJ1220App(
                     config_path=cfg_path,
                     config=cfg,
@@ -1033,43 +1120,46 @@ class AppOverrideTests(unittest.TestCase):
                     import contextlib
                     import io
 
-                    before_afters = app.root.after_calls
-                    err_buf = io.StringIO()
-                    with (
-                        contextlib.redirect_stderr(err_buf),
-                        patch.object(app.renderer, "render", side_effect=RuntimeError("boom")),
+                    with patch.object(
+                        app.renderer, "_create_glow_photo", return_value="fake-photo"
                     ):
-                        for _ in range(5):
-                            app._tick()
-                    stderr_text = err_buf.getvalue()
-                    self.assertEqual(stderr_text.count("描画エラー: boom"), 1)
-                    self.assertIn("Traceback", stderr_text)
-                    self.assertEqual(app._suppressed_render_errors, 4)
-                    self.assertEqual(app.root.after_calls, before_afters + 5)
+                        before_afters = app.root.after_calls
+                        err_buf = io.StringIO()
+                        with (
+                            contextlib.redirect_stderr(err_buf),
+                            patch.object(app.renderer, "render", side_effect=RuntimeError("boom")),
+                        ):
+                            for _ in range(5):
+                                app._tick()
+                        stderr_text = err_buf.getvalue()
+                        self.assertEqual(stderr_text.count("描画エラー: boom"), 1)
+                        self.assertIn("Traceback", stderr_text)
+                        self.assertEqual(app._suppressed_render_errors, 4)
+                        self.assertEqual(app.root.after_calls, before_afters + 5)
 
-                    # 通常描画に戻ったらエラー状態と省略カウントがリセットされること
-                    app._tick()
-                    self.assertEqual(app._suppressed_render_errors, 0)
-                    self.assertIsNone(app._last_render_error_key)
+                        # 通常描画に戻ったらエラー状態と省略カウントがリセットされること
+                        app._tick()
+                        self.assertEqual(app._suppressed_render_errors, 0)
+                        self.assertIsNone(app._last_render_error_key)
 
-                    def save_via_tick(glow: str) -> AppConfig:
-                        result: list[AppConfig] = []
+                        def save_via_tick(glow: str) -> AppConfig:
+                            result: list[AppConfig] = []
 
-                        def worker() -> None:
-                            result.append(app.update_runtime_settings(0, 1, glow, 1.0, 1.0))
+                            def worker() -> None:
+                                result.append(app.update_runtime_settings(0, 1, glow, 1.0, 1.0))
 
-                        t = threading.Thread(target=worker)
-                        t.start()
-                        while t.is_alive():
-                            app._tick()
-                        t.join()
-                        return result[0]
+                            t = threading.Thread(target=worker)
+                            t.start()
+                            while t.is_alive():
+                                app._tick()
+                            t.join()
+                            return result[0]
 
-                    # off へ切り替えた後、設定を変更せず再保存してもタイムアウトせず完了すること
-                    first = save_via_tick("off")
-                    self.assertEqual(first.glow_quality, "off")
-                    second = save_via_tick("off")
-                    self.assertEqual(second.glow_quality, "off")
+                        # off へ切り替えた後、設定を変更せず再保存してもタイムアウトせず完了すること
+                        first = save_via_tick("off")
+                        self.assertEqual(first.glow_quality, "off")
+                        second = save_via_tick("off")
+                        self.assertEqual(second.glow_quality, "off")
                 finally:
                     app.close()
 
